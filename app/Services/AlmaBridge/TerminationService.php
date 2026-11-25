@@ -11,10 +11,6 @@ class TerminationService
 
     private const PROP_STATUS = 'PROPERTY_1628';
 
-    private const PROP_START = 'PROPERTY_1630';
-
-    private const PROP_END = 'PROPERTY_1632';
-
     private const PROP_ACTIVE = 'PROPERTY_1800';
 
     public function __construct(
@@ -39,7 +35,7 @@ class TerminationService
             $existing = $this->almaApi->tenantByExternalId($externalId);
             if ($existing !== null) {
                 $this->almaApi->archiveTenant($externalId, true);
-                BridgeSupport::log()->info('Termination contract archived (no date)', [
+                BridgeSupport::log()->info(BridgeSupport::trans('log.termination_archived_no_date', [], $projectName), [
                     'apartment_id' => $apartmentBitrixId,
                 ]);
             }
@@ -54,16 +50,16 @@ class TerminationService
         $endDate = (new \DateTime($startDate))->modify('+5 days')->format('Y-m-d');
         $clientId = ProjectMapping::terminationClientId($projectName);
         if ($clientId === null) {
-            BridgeSupport::log()->warning('Termination sync skipped: termination_alma_client_id not set', [
+            BridgeSupport::log()->warning(BridgeSupport::trans('log.termination_skipped_no_client', [], $projectName), [
                 'apartment_id' => $apartmentBitrixId,
             ]);
 
             return;
         }
 
-        $unit = $this->almaApi->rentalObjectByBitrixId($apartmentBitrixId);
+        $unit = $this->almaApi->unitByExternalId($apartmentBitrixId);
         if ($unit === null || empty($unit['id'])) {
-            BridgeSupport::log()->warning('Termination sync skipped: apartment not in Alma', [
+            BridgeSupport::log()->warning(BridgeSupport::trans('log.termination_skipped_apartment_not_in_alma', [], $projectName), [
                 'apartment_id' => $apartmentBitrixId,
             ]);
 
@@ -86,9 +82,20 @@ class TerminationService
 
         $existing = $this->almaApi->tenantByExternalId($externalId);
         if ($existing !== null) {
+            if (BridgeSupport::isAlmaContractArchived($existing)) {
+                $this->almaApi->updateTenantContract($existing['id'], [
+                    'external_id' => $externalId.'_old_'.$existing['id'],
+                ]);
+                $this->almaApi->createTenantContract($payload);
+                BridgeSupport::log()->info(BridgeSupport::trans('log.termination_recreated_from_apartment', [], $projectName), [
+                    'apartment_id' => $apartmentBitrixId,
+                ]);
+
+                return;
+            }
             unset($payload['client_id']);
             $this->almaApi->updateTenantContract($existing['id'], $payload);
-            BridgeSupport::log()->info('Termination contract updated from apartment', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.termination_updated_from_apartment', [], $projectName), [
                 'apartment_id' => $apartmentBitrixId,
             ]);
 
@@ -96,13 +103,13 @@ class TerminationService
         }
 
         $this->almaApi->createTenantContract($payload);
-        BridgeSupport::log()->info('Termination contract created from apartment', [
+        BridgeSupport::log()->info(BridgeSupport::trans('log.termination_created_from_apartment', [], $projectName), [
             'apartment_id' => $apartmentBitrixId,
         ]);
     }
 
     /**
-     * Apply termination list element as Alma synthetic tenant contract.
+     * Apply termination list element (legacy: archive by apt id / sync via apartment date_of_refused).
      *
      * @return array<string, mixed>
      */
@@ -113,7 +120,6 @@ class TerminationService
         }
 
         $element = $this->fetchListElement($projectName, $listElementId);
-        $externalId = 'termination_'.($element['ID'] ?? $listElementId);
         $status = trim((string) ($this->firstProp($element, self::PROP_STATUS) ?? ''));
         $expected = ProjectMapping::terminationEvent($projectName);
         $inactive = in_array(
@@ -122,11 +128,27 @@ class TerminationService
             true
         );
 
+        $apartmentId = $this->normalizeEntityId($this->firstProp($element, self::PROP_ENTITY_ID));
+        if ($apartmentId === null) {
+            if ($inactive) {
+                BridgeSupport::log()->warning(BridgeSupport::trans('log.termination_skipped_apartment_not_in_alma', [], $projectName), [
+                    'list_id' => $listElementId,
+                ]);
+
+                return ['skipped' => true, 'reason' => 'inactive_no_apartment'];
+            }
+            throw new RuntimeException(BridgeSupport::trans('error.termination_apartment_empty', [], $projectName));
+        }
+
+        $externalId = 'termination_'.$apartmentId;
+
         if ($inactive) {
             $existing = $this->almaApi->tenantByExternalId($externalId);
             if ($existing !== null) {
                 $this->almaApi->archiveTenant($externalId, true);
-                BridgeSupport::log()->info('Termination contract archived', ['external_id' => $externalId]);
+                BridgeSupport::log()->info(BridgeSupport::trans('log.termination_archived', [], $projectName), [
+                    'external_id' => $externalId,
+                ]);
 
                 return ['method' => 'ARCHIVE', 'external_id' => $externalId];
             }
@@ -138,53 +160,26 @@ class TerminationService
             return ['skipped' => true, 'reason' => 'not_termination_event'];
         }
 
-        $clientId = ProjectMapping::terminationClientId($projectName);
-        $typeId = ProjectMapping::terminationTypeId($projectName);
-        $typeName = $typeId ? ProjectMapping::mapContractType($typeId, $projectName) : 'Termination';
-        if ($clientId === null) {
-            throw new RuntimeException('termination_alma_client_id is not configured');
+        $apartmentTypeId = ProjectMapping::apartmentTypeIds($projectName)[0] ?? null;
+        if ($apartmentTypeId === null) {
+            throw new RuntimeException(BridgeSupport::trans('error.apartment_type_not_configured', [
+                'project' => $projectName,
+            ], $projectName));
         }
 
-        $apartmentId = $this->normalizeEntityId($this->firstProp($element, self::PROP_ENTITY_ID));
-        if ($apartmentId === null) {
-            throw new RuntimeException('Termination list element has empty apartment id');
-        }
-        $unit = $this->almaApi->rentalObjectByBitrixId((string) $apartmentId);
-        if ($unit === null || empty($unit['id'])) {
-            throw new RuntimeException('Apartment not found in Alma for termination');
-        }
-
-        $startDate = $this->normalizeDate($this->firstProp($element, self::PROP_START));
-        $endDate = $this->normalizeDate($this->firstProp($element, self::PROP_END));
-        if ($startDate === null || $endDate === null) {
-            return ['skipped' => true, 'reason' => 'missing_dates'];
+        $bitrix = BitrixWebhookClient::forProject($projectName);
+        $res = $bitrix->call('crm.item.get', [
+            'entityTypeId' => $apartmentTypeId,
+            'id' => $apartmentId,
+        ]);
+        $apartmentData = $res['result']['item'] ?? null;
+        if (! is_array($apartmentData)) {
+            throw new RuntimeException(BridgeSupport::trans('error.apartment_not_found_bitrix', [], $projectName));
         }
 
-        $payload = [
-            'external_id' => $externalId,
-            'unit_id' => $unit['id'],
-            'client_id' => $clientId,
-            'name' => 'Termination '.$apartmentId,
-            'start_date' => BridgeSupport::formatDateForAlma($startDate),
-            'end_date' => BridgeSupport::formatDateForAlma($endDate),
-            'price' => '0.00',
-            'type_contract' => $typeName ?? 'Termination',
-            'rent_type' => 'short_term',
-        ];
+        $this->applyForApartment($projectName, (string) $apartmentId, $apartmentData);
 
-        $existing = $this->almaApi->tenantByExternalId($externalId);
-        if ($existing !== null) {
-            unset($payload['client_id']);
-            $updated = $this->almaApi->updateTenantContract($existing['id'], $payload);
-            BridgeSupport::log()->info('Termination contract updated', ['external_id' => $externalId]);
-
-            return ['method' => 'PATCH', 'response' => $updated];
-        }
-
-        $created = $this->almaApi->createTenantContract($payload);
-        BridgeSupport::log()->info('Termination contract created', ['external_id' => $externalId]);
-
-        return ['method' => 'POST', 'response' => $created];
+        return ['method' => 'APARTMENT', 'apartment_id' => $apartmentId, 'external_id' => $externalId];
     }
 
     /**
@@ -194,7 +189,7 @@ class TerminationService
     {
         $iblockId = (int) (ProjectMapping::fields($projectName)['blocking_list_iblock_id'] ?? 0);
         if ($iblockId <= 0) {
-            throw new RuntimeException('List not configured');
+            throw new RuntimeException(BridgeSupport::trans('error.list_not_configured', [], $projectName));
         }
         $bitrix = BitrixWebhookClient::forProject($projectName);
         $elRes = $bitrix->call('lists.element.get', [
@@ -205,7 +200,7 @@ class TerminationService
         $raw = $elRes['result'] ?? [];
         $element = isset($raw['ID']) ? $raw : (is_array($raw) && isset($raw[0]) ? $raw[0] : null);
         if (! is_array($element) || $element === []) {
-            throw new RuntimeException('List element not found');
+            throw new RuntimeException(BridgeSupport::trans('error.list_element_not_found', [], $projectName));
         }
 
         return $element;
@@ -225,29 +220,29 @@ class TerminationService
         return $v === false ? null : (string) $v;
     }
 
+    private function normalizeEntityId(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $raw = trim($raw);
+        if ($raw === '') {
+            return null;
+        }
+        if (preg_match('/(\d+)\s*$/', $raw, $m) === 1) {
+            return $m[1];
+        }
+
+        return ctype_digit($raw) ? $raw : null;
+    }
+
     private function normalizeDate(?string $value): ?string
     {
         if ($value === null || trim($value) === '') {
             return null;
         }
-        $trimmed = trim($value);
-        $dt = date_create_from_format('d.m.Y', $trimmed)
-            ?: date_create_from_format('Y-m-d', $trimmed)
-            ?: date_create($trimmed);
+        $formatted = BridgeSupport::formatDateForAlma($value);
 
-        return $dt ? $dt->format('Y-m-d') : null;
-    }
-
-    private function normalizeEntityId(mixed $value): ?int
-    {
-        if ($value === null || $value === '') {
-            return null;
-        }
-        $s = trim((string) $value);
-        if (preg_match('/^T\d+_(\d+)$/', $s, $m)) {
-            return (int) $m[1];
-        }
-
-        return is_numeric($s) ? (int) $s : null;
+        return $formatted !== '' ? substr($formatted, 0, 10) : null;
     }
 }

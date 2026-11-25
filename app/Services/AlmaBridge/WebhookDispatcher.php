@@ -35,7 +35,7 @@ class WebhookDispatcher
 
         $unitTypeId = ProjectMapping::unitTypeId($projectName);
         if ($entityTypeId !== null && $entityTypeId === $unitTypeId) {
-            return $this->units->upsert($id, $projectName);
+            return $this->units->upsert($id, $projectName, ['from_webhook' => true]);
         }
 
         $contractTypeId = ProjectMapping::contractTypeId($projectName);
@@ -54,7 +54,7 @@ class WebhookDispatcher
 
         // Legacy /var/www/alma/index.php silently ignored unknown SPA types
         // (ONCRMTYPEADD noise, unrelated dynamics). Keep the same behavior.
-        BridgeSupport::log()->info('Webhook skipped: unsupported entity type', [
+        BridgeSupport::log()->info(BridgeSupport::trans('log.webhook_unsupported', [], $projectName), [
             'id' => $id,
             'entity_type_id' => $entityTypeId,
             'project' => $projectName,

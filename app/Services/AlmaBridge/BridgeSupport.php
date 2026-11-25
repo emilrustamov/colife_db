@@ -24,6 +24,26 @@ class BridgeSupport
         return Log::channel('alma_bridge');
     }
 
+    public static function localeForProject(?string $projectName = null): string
+    {
+        if ($projectName !== null && $projectName !== '') {
+            $locale = config('alma_bridge.projects.'.$projectName.'.locale');
+            if (is_string($locale) && $locale !== '') {
+                return $locale;
+            }
+        }
+
+        return (string) config('alma_bridge.locale', 'ru');
+    }
+
+    /**
+     * @param  array<string, mixed>  $replace
+     */
+    public static function trans(string $key, array $replace = [], ?string $projectName = null): string
+    {
+        return trans('alma_bridge.'.$key, $replace, self::localeForProject($projectName));
+    }
+
     /**
      * Format Bitrix date value for Alma ISO UTC.
      */
@@ -39,8 +59,11 @@ class BridgeSupport
         if ($raw === '') {
             return '';
         }
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})/', $raw, $m) === 1) {
+            return $m[1].'T00:00:00Z';
+        }
         try {
-            return Carbon::parse($raw)->utc()->format('Y-m-d\TH:i:s\Z');
+            return Carbon::parse($raw)->format('Y-m-d').'T00:00:00Z';
         } catch (\Throwable) {
             return '';
         }
@@ -161,11 +184,15 @@ class BridgeSupport
         return self::formatSyncErrorComment($rawMessage);
     }
 
+    /**
+     * @param  array{project?: string, bitrix_apartment_id?: int|string|null, bitrix_unit_id?: int|string|null}  $context
+     */
     public static function formatSyncErrorComment(
         string $rawMessage,
         int|string|null $almaUnitId = null,
         mixed $startDate = null,
-        mixed $endDate = null
+        mixed $endDate = null,
+        array $context = [],
     ): string {
         $detail = trim($rawMessage);
         $detail = preg_replace('/^API request failed \(\d+\):\s*/', '', $detail) ?? $detail;
@@ -188,28 +215,133 @@ class BridgeSupport
             $detail = trim($rawMessage);
         }
 
+        $projectName = (string) ($context['project'] ?? '');
+        $bitrixApartmentId = $context['bitrix_apartment_id'] ?? self::extractBitrixIdFromMessage($detail);
+        $bitrixUnitId = $context['bitrix_unit_id'] ?? null;
+
+        $project = $projectName !== '' ? $projectName : null;
+        $prefix = self::trans('sync_error_prefix', [], $project);
+
         if (stripos($detail, 'intersection') !== false) {
-            $comment = "[color=#ff0000]Alma sync error:[/color]\n[b]Пересечение дат[/b]";
-            $link = self::formatUnitLink($almaUnitId);
+            $comment = '[color=#ff0000]'.$prefix.'[/color]'."\n[b]"
+                .self::trans('comment.date_intersection', [], $project).'[/b]';
+            $link = self::formatUnitLink($almaUnitId, $project);
             if ($link !== '') {
                 $comment .= "\n".$link;
+            }
+            if ($project !== null && $bitrixApartmentId !== null && $bitrixApartmentId !== '') {
+                $bx = self::formatBitrixEntityLink($project, 'apartment', $bitrixApartmentId);
+                if ($bx !== '') {
+                    $comment .= "\n".$bx;
+                }
             }
 
             return $comment;
         }
 
-        $detail = self::clarifyErrorDetail($detail, $startDate, $endDate);
+        $missingObject = self::isMissingObjectMessage($detail);
+        $detail = self::clarifyErrorDetail($detail, $startDate, $endDate, $project);
+        $comment = '[color=#ff0000]'.$prefix.'[/color]'."\n[b]".$detail.'[/b]';
 
-        return "[color=#ff0000]Alma sync error:[/color]\n[b]".$detail.'[/b]';
+        $almaLink = self::formatUnitLink($almaUnitId, $project);
+        if ($almaLink !== '') {
+            $comment .= "\n".$almaLink;
+        }
+
+        if ($missingObject && $project !== null) {
+            if ($bitrixApartmentId !== null && $bitrixApartmentId !== '') {
+                $bx = self::formatBitrixEntityLink($project, 'apartment', $bitrixApartmentId);
+                if ($bx !== '') {
+                    $comment .= "\n".$bx;
+                }
+            } elseif ($bitrixUnitId !== null && $bitrixUnitId !== '') {
+                $bx = self::formatBitrixEntityLink($project, 'unit', $bitrixUnitId);
+                if ($bx !== '') {
+                    $comment .= "\n".$bx;
+                }
+            }
+        }
+
+        return $comment;
     }
 
-    public static function formatApartmentCreatedComment(int|string $almaUnitId): string
+    public static function isMissingObjectMessage(string $detail): bool
+    {
+        return stripos($detail, 'Apartment not found') !== false
+            || stripos($detail, 'Parent apartment not found') !== false
+            || stripos($detail, 'rental object not found') !== false
+            || stripos($detail, 'Sync the apartment or unit first') !== false
+            || stripos($detail, 'Апартамент (Bitrix ID:') !== false
+            || stripos($detail, 'Юнит/апартамент (Bitrix ID:') !== false
+            || (stripos($detail, 'Апартамент') !== false && stripos($detail, 'не найден в Alma') !== false)
+            || (stripos($detail, 'not found in Alma') !== false
+                && (stripos($detail, 'Apartment') !== false || stripos($detail, 'apartment') !== false || stripos($detail, 'unit') !== false));
+    }
+
+    public static function extractBitrixIdFromMessage(string $message): ?string
+    {
+        if (preg_match('/Bitrix ID:\s*(\d+)/i', $message, $m) === 1) {
+            return $m[1];
+        }
+        if (preg_match('/external_id[=: ]+(\d+)/i', $message, $m) === 1) {
+            return $m[1];
+        }
+
+        return null;
+    }
+
+    public static function formatBitrixEntityLink(
+        string $projectName,
+        string $entity,
+        int|string $entityId
+    ): string {
+        $entityId = trim((string) $entityId);
+        if ($entityId === '' || $entityId === '0') {
+            return '';
+        }
+
+        $project = config('alma_bridge.projects.'.$projectName, []);
+        $domain = preg_replace('#^https?://#', '', trim((string) ($project['domain'] ?? '')));
+        if ($domain === '') {
+            return '';
+        }
+
+        $typeId = match ($entity) {
+            'apartment' => ProjectMapping::apartmentTypeIds($projectName)[0] ?? null,
+            'unit' => ProjectMapping::unitTypeId($projectName),
+            'contract' => ProjectMapping::contractTypeId($projectName),
+            'landlord' => ProjectMapping::landlordTypeId($projectName),
+            default => null,
+        };
+        if ($typeId === null || (int) $typeId <= 0) {
+            return '';
+        }
+
+        $page = trim((string) ($project['pages'][$entity] ?? ''));
+        if ($page !== '') {
+            $url = 'https://'.$domain.'/page/'.$page.'/type/'.$typeId.'/details/'.$entityId.'/';
+        } else {
+            $url = 'https://'.$domain.'/crm/type/'.$typeId.'/details/'.$entityId.'/';
+        }
+
+        $labelKey = match ($entity) {
+            'apartment' => 'comment.open_apartment_bitrix',
+            'unit' => 'comment.open_unit_bitrix',
+            'landlord' => 'comment.open_landlord_bitrix',
+            'contract' => 'comment.open_contract_bitrix',
+            default => 'comment.open_bitrix',
+        };
+
+        return '[url='.$url.']'.self::trans($labelKey, [], $projectName).'[/url]';
+    }
+
+    public static function formatApartmentCreatedComment(int|string $almaUnitId, ?string $projectName = null): string
     {
         $lines = [
-            '[color=#008000]Alma sync:[/color]',
-            '[b]Апартамент успешно создан[/b]',
+            '[color=#008000]'.self::trans('sync_ok_prefix', [], $projectName).'[/color]',
+            '[b]'.self::trans('comment.apartment_created', [], $projectName).'[/b]',
         ];
-        $link = self::formatUnitLink($almaUnitId);
+        $link = self::formatUnitLink($almaUnitId, $projectName);
         if ($link !== '') {
             $lines[] = $link;
         }
@@ -217,15 +349,17 @@ class BridgeSupport
         return implode("\n", $lines);
     }
 
-    public static function formatContractCreatedComment(int|string $almaClientId): string
+    public static function formatContractCreatedComment(int|string $almaClientId, ?string $projectName = null): string
     {
         $base = rtrim((string) config('services.alma.web_url', 'https://colife.alma-app.com'), '/');
         $url = $base.'/clients/'.rawurlencode((string) $almaClientId);
 
-        return "[color=#008000]Alma sync:[/color]\n[b]Контракт успешно создан[/b]\n[url=".$url.']Открыть клиента в Alma[/url]';
+        return '[color=#008000]'.self::trans('sync_ok_prefix', [], $projectName).'[/color]'
+            ."\n[b]".self::trans('comment.contract_created', [], $projectName).'[/b]'
+            ."\n[url=".$url.']'.self::trans('comment.open_client_alma', [], $projectName).'[/url]';
     }
 
-    public static function formatUnitLink(int|string|null $almaUnitId): string
+    public static function formatUnitLink(int|string|null $almaUnitId, ?string $projectName = null): string
     {
         if ($almaUnitId === null || $almaUnitId === '') {
             return '';
@@ -233,7 +367,7 @@ class BridgeSupport
         $base = rtrim((string) config('services.alma.web_url', 'https://colife.alma-app.com'), '/');
         $url = $base.'/units/'.rawurlencode((string) $almaUnitId);
 
-        return '[url='.$url.']Открыть апартамент в Alma[/url]';
+        return '[url='.$url.']'.self::trans('comment.open_unit_alma', [], $projectName).'[/url]';
     }
 
     /**
@@ -249,34 +383,128 @@ class BridgeSupport
         return ! empty($contract['is_archived']);
     }
 
-    private static function clarifyErrorDetail(string $detail, mixed $startDate = null, mixed $endDate = null): string
-    {
+    private static function clarifyErrorDetail(
+        string $detail,
+        mixed $startDate = null,
+        mixed $endDate = null,
+        ?string $projectName = null
+    ): string {
         if (stripos($detail, 'Client with received email already exists') !== false) {
-            return 'Дубль клиента: email уже существует в Alma';
+            return self::trans('error.email_exists', [], $projectName);
         }
         if (stripos($detail, 'Invalid rental period') !== false) {
-            return self::formatInvalidRentalPeriodDetail($startDate, $endDate);
+            return self::formatInvalidRentalPeriodDetail($startDate, $endDate, $projectName);
+        }
+        if (stripos($detail, 'intersection') !== false) {
+            return self::trans('error.date_intersection', [], $projectName);
+        }
+        if (stripos($detail, 'unit cannot be selected') !== false) {
+            return self::trans('error.unit_cannot_select', [], $projectName);
+        }
+        if (stripos($detail, 'active usage record already exists') !== false) {
+            return self::trans('error.active_usage_exists', [], $projectName);
+        }
+        if (stripos($detail, 'forbidden to edit the archive') !== false
+            || stripos($detail, 'archive usage') !== false) {
+            return self::trans('error.archive_edit_forbidden', [], $projectName);
+        }
+        if (stripos($detail, 'Not a unique external id') !== false
+            || stripos($detail, 'not a unique external id') !== false) {
+            return self::trans('error.external_id_not_unique', [], $projectName);
+        }
+        if (stripos($detail, 'Contract is already archived') !== false
+            || stripos($detail, 'already archived') !== false) {
+            return self::trans('error.already_archived', [], $projectName);
+        }
+        if (self::isMissingObjectMessage($detail)) {
+            $bitrixId = self::extractBitrixIdFromMessage($detail);
+            if ($bitrixId !== null) {
+                return self::trans('error.apartment_not_found', ['id' => $bitrixId], $projectName);
+            }
+
+            return self::trans('error.apartment_not_found_generic', [], $projectName);
+        }
+        if (stripos($detail, 'Contact is not linked') !== false
+            || stripos($detail, 'contactId is empty') !== false
+            || stripos($detail, 'Контакт не привязан к контракту') !== false) {
+            return self::trans('error.contact_not_linked', [], $projectName);
+        }
+        if (stripos($detail, 'Landlord contact is empty') !== false
+            || stripos($detail, 'Контакт собственника не привязан') !== false) {
+            return self::trans('error.landlord_contact_empty', [], $projectName);
+        }
+        if (stripos($detail, 'Unit is not linked') !== false
+            || stripos($detail, 'Юнит не привязан к контракту') !== false) {
+            return self::trans('error.unit_not_linked', [], $projectName);
+        }
+        if (stripos($detail, 'Apartment is not linked') !== false
+            || stripos($detail, 'Апартамент не привязан к СОБА') !== false) {
+            return self::trans('error.apartment_not_linked_landlord', [], $projectName);
+        }
+        if (stripos($detail, 'must not be after apartment termination') !== false
+            || stripos($detail, 'позже даты расторжения') !== false) {
+            return $detail;
+        }
+
+        $fieldKeys = [
+            'sales_contract_date',
+            'last_name',
+            'first_name',
+            'email',
+            'start_date',
+            'end_date',
+            'unit_id',
+            'client_id',
+            'work_model',
+        ];
+        if (stripos($detail, 'This field is required') !== false
+            || stripos($detail, 'field is required') !== false
+            || stripos($detail, 'required') !== false) {
+            $missing = [];
+            foreach ($fieldKeys as $field) {
+                if (stripos($detail, $field) !== false) {
+                    $missing[] = self::trans('error.field.'.$field, [], $projectName);
+                }
+            }
+            if ($missing !== []) {
+                return count($missing) === 1
+                    ? self::trans('error.field_required', ['field' => $missing[0]], $projectName)
+                    : self::trans('error.fields_required', ['fields' => implode(', ', $missing)], $projectName);
+            }
+
+            if (stripos($detail, 'This field is required') !== false
+                || stripos($detail, 'field is required') !== false) {
+                return self::trans('error.field_required_generic', [], $projectName);
+            }
         }
 
         return $detail;
     }
 
-    private static function formatInvalidRentalPeriodDetail(mixed $startDate = null, mixed $endDate = null): string
-    {
+    private static function formatInvalidRentalPeriodDetail(
+        mixed $startDate = null,
+        mixed $endDate = null,
+        ?string $projectName = null
+    ): string {
         $startLabel = self::formatDateForComment($startDate);
         $endLabel = self::formatDateForComment($endDate);
         if ($startLabel === '' && $endLabel === '') {
-            return 'Некорректный период дат (дата окончания раньше начала или период недопустим)';
+            return self::trans('error.invalid_rental_period', [], $projectName);
         }
 
         $startDt = self::parseCommentDate($startDate);
         $endDt = self::parseCommentDate($endDate);
         if ($startDt instanceof DateTime && $endDt instanceof DateTime && $endDt < $startDt) {
-            return 'Дата выселения '.$endLabel.' раньше, чем дата заселения '.$startLabel;
+            return self::trans('error.checkout_before_checkin', [
+                'end' => $endLabel,
+                'start' => $startLabel,
+            ], $projectName);
         }
 
-        return 'Некорректный период дат: заселение '.($startLabel !== '' ? $startLabel : '—')
-            .', выселение '.($endLabel !== '' ? $endLabel : '—');
+        return self::trans('error.invalid_rental_period_dates', [
+            'start' => $startLabel !== '' ? $startLabel : '—',
+            'end' => $endLabel !== '' ? $endLabel : '—',
+        ], $projectName);
     }
 
     private static function formatDateForComment(mixed $date): string

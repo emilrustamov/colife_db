@@ -19,7 +19,7 @@ class ContactService
     public function updateIfExists(int|string $bitrixId, string $projectName): ?array
     {
         if (! BridgeSupport::enabled()) {
-            BridgeSupport::log()->info('Alma bridge disabled; contact update skipped', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.bridge_disabled_contact', [], $projectName), [
                 'contact_id' => $bitrixId,
             ]);
 
@@ -30,7 +30,7 @@ class ContactService
         $res = $bitrix->call('crm.contact.get', ['id' => $bitrixId]);
         $contact = $res['result'] ?? null;
         if (! is_array($contact)) {
-            throw new RuntimeException('Failed to get contact data from Bitrix24');
+            throw new RuntimeException(BridgeSupport::trans('error.contact_fetch_failed', [], $projectName));
         }
 
         $emailField = ProjectMapping::getTenantField('email', $projectName)
@@ -39,7 +39,7 @@ class ContactService
 
         $existing = $this->almaApi->clientByExternalId((string) $clientData['id']);
         if ($existing === null || empty($existing['id'])) {
-            BridgeSupport::log()->info('Contact skipped: not found in Alma', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.contact_skipped_not_in_alma', [], $projectName), [
                 'contact_id' => $bitrixId,
                 'project' => $projectName,
             ]);
@@ -56,7 +56,7 @@ class ContactService
         ], static fn ($v) => $v !== null && $v !== '');
 
         $updated = $this->almaApi->updateClient((int) $existing['id'], $payload);
-        BridgeSupport::log()->info('Contact updated in Alma', [
+        BridgeSupport::log()->info(BridgeSupport::trans('log.contact_updated', [], $projectName), [
             'contact_id' => $bitrixId,
             'alma_id' => $existing['id'],
             'project' => $projectName,

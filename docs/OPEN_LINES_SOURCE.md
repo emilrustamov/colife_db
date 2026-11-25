@@ -48,7 +48,8 @@ ONOPENLINEMESSAGEADD (HK)
 Если правило с `promo_value` (таргет WABA Sales): пишем `UF_CRM_1793861655792`, `SOURCE_ID` не трогаем.
 
 Job стартует с задержкой **60 с** (сделка успевает создаться и привязаться к чату).  
-Если всё ещё `OL_SOURCE_NO_DEAL` — ещё до 5 ретраев раз в ~60 с. При успехе: `SOURCE_ID` + техполе + комментарий в таймлайне.
+Если всё ещё `OL_SOURCE_NO_DEAL` или Bitrix отвечает `5xx` / `INTERNAL_SERVER_ERROR` — `release` раз в ~60 с (до 6 попыток), маркеры `*_RETRY` / `*_GAVE_UP`.  
+При успехе: `SOURCE_ID` + техполе + комментарий в таймлайне.
 
 ## Маппинг v1
 
@@ -91,7 +92,7 @@ Job стартует с задержкой **60 с** (сделка успева�
 
 Канал `bitrix_open_lines` → `storage/logs/bitrix_open_lines.log`.
 
-Ключевые маркеры: `OL_SOURCE_APPLIED`, `OL_SOURCE_SKIP_LINE`, `OL_SOURCE_SKIP_FLAG`, `OL_SOURCE_NO_MATCH`, `OL_SOURCE_NO_DEAL`, `OL_EVENT_BIND_RESULT`.
+Ключевые маркеры: `OL_SOURCE_APPLIED`, `OL_SOURCE_SKIP_LINE`, `OL_SOURCE_SKIP_FLAG`, `OL_SOURCE_NO_MATCH`, `OL_SOURCE_NO_DEAL`, `OL_SOURCE_BITRIX_RETRY`, `OL_SOURCE_BITRIX_GAVE_UP`, `OL_EVENT_BIND_RESULT`.
 
 ## Smoke
 

@@ -238,6 +238,10 @@ class CleaningHistoryController extends Controller
 
             return true;
         } catch (Throwable $e) {
+            if (str_contains($e->getMessage(), 'ERROR_NOT_FOUND')) {
+                return true;
+            }
+
             Log::channel('bitrix_cleaning')->warning('CLEANING_HISTORY_FILE_DELETE_FAILED', [
                 'file_id' => $fileId,
                 'error' => $e->getMessage(),

@@ -32,3 +32,12 @@ Cutover выполнен: nginx/`prices:calculate` на colife_db, `/var/www/pri
 - Core tables (`apartments`, `units`, `contacts`, …): local UUID `id` + `bitrix_id`.
 - Snapshots / balances: raw Bitrix ids (`bitrix_units_snapshot.apart_id`, `client_balances.apartment_bitrix_id`). Не джойнить к `apartments.id`.
 - Reference directories `buildings`, `metro_stations`, `apartment_types`: **static/manual** (нет scheduled sync writer); правятся через Directory / seed.
+
+## SPA_PROFILE_ITEM_FAILED
+
+WARNING при sync unit / ownership / stay: пустая связь в Bitrix или родитель ещё не в локальной БД. Срез id: `storage/logs/ops-spa-profile-failed-2026-11-20_23.txt`.
+
+1. Сначала `bitrix:sync-spa apartments`, потом `units` / `apartment-ownerships` / `unit-stays`.
+2. В карточке Bitrix заполнить UF-ссылку на apartment/unit (`link is empty`).
+3. `not found locally` — сначала дотянуть родителя, потом дочерний sync.
+4. Не глушить WARNING в коде: это дыры в данных.

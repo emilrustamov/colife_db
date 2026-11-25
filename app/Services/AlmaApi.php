@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Throwable;
 
@@ -208,7 +209,21 @@ class AlmaApi
         }
 
         $existing = $this->unitByExternalId($externalId);
+        $targetId = null;
         if ($existing !== null && isset($existing['id'])) {
+            $isSharing = ($payload['is_used_additional_external_id'] ?? true) === false;
+            if ($isSharing && ! empty($existing['parent_unit'])) {
+                Log::warning('Found room instead of apartment for sharing apartment', [
+                    'bitrix_id' => $externalId,
+                    'found_id' => $existing['id'],
+                    'parent_unit' => $existing['parent_unit'],
+                ]);
+            } else {
+                $targetId = $existing['id'];
+            }
+        }
+
+        if ($targetId !== null) {
             if (! empty($existing['is_archived'])) {
                 $this->setUnitArchived($externalId, false);
             }
@@ -218,7 +233,7 @@ class AlmaApi
 
             return [
                 'method' => 'PATCH',
-                'response' => $this->json('patch', 'realty/units/'.$existing['id'].'/', $payload),
+                'response' => $this->json('patch', 'realty/units/'.$targetId.'/', $payload),
             ];
         }
 
@@ -414,10 +429,11 @@ class AlmaApi
      */
     public function getOrCreateBuilding(string $buildingName, ?int $projectId = null): array
     {
-        $list = $this->client()->get('realty/buildings/', ['search' => $buildingName])->throw()->json();
+        $list = $this->client()->get('realty/buildings/')->throw()->json();
+        $needle = trim($buildingName);
         if (is_array($list)) {
             foreach ($list as $row) {
-                if (is_array($row) && strcasecmp(trim((string) ($row['name'] ?? '')), trim($buildingName)) === 0) {
+                if (is_array($row) && trim((string) ($row['name'] ?? '')) === $needle) {
                     return $row;
                 }
             }

@@ -16,12 +16,13 @@ class UnitService
     /**
      * Upsert one Bitrix unit/room into Alma (HongKong webhook / manual).
      *
+     * @param  array{from_webhook?: bool}  $options
      * @return array<string, mixed>
      */
-    public function upsert(int|string $bitrixId, string $projectName): array
+    public function upsert(int|string $bitrixId, string $projectName, array $options = []): array
     {
         if (! BridgeSupport::enabled()) {
-            BridgeSupport::log()->info('Alma bridge disabled; unit upsert skipped', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.bridge_disabled_unit', [], $projectName), [
                 'unit_id' => $bitrixId,
                 'project' => $projectName,
             ]);
@@ -29,8 +30,8 @@ class UnitService
             return ['skipped' => true, 'reason' => 'bridge_disabled'];
         }
 
-        if ($projectName === 'Dubai') {
-            BridgeSupport::log()->info('Dubai unit webhook ignored (rooms cascade from apartment)', [
+        if ($projectName === 'Dubai' && ! empty($options['from_webhook'])) {
+            BridgeSupport::log()->info(BridgeSupport::trans('log.dubai_unit_ignored', [], $projectName), [
                 'unit_id' => $bitrixId,
             ]);
 
@@ -54,7 +55,7 @@ class UnitService
             try {
                 $this->upsertRoomById($unitId, $projectName, $bitrix, $apartmentBitrixId);
             } catch (Throwable $e) {
-                BridgeSupport::log()->warning('Room sync failed in cascade', [
+                BridgeSupport::log()->warning(BridgeSupport::trans('log.room_cascade_failed', [], $projectName), [
                     'unit_id' => $unitId,
                     'error' => $e->getMessage(),
                 ]);
@@ -142,7 +143,7 @@ class UnitService
         ]);
         $unit = $res['result']['item'] ?? null;
         if (! is_array($unit)) {
-            throw new RuntimeException('Unit not found in Bitrix24');
+            throw new RuntimeException(BridgeSupport::trans('error.unit_not_found_bitrix', [], $projectName));
         }
 
         $aptLinkField = ProjectMapping::unitApartmentField($projectName);
@@ -156,13 +157,13 @@ class UnitService
             $apartmentBitrixId = (string) ($rawApt ?? '');
         }
         if ($apartmentBitrixId === '') {
-            throw new RuntimeException('Unit is not linked to apartment');
+            throw new RuntimeException(BridgeSupport::trans('error.unit_not_linked_apartment', [], $projectName));
         }
 
         $aptTypeIds = ProjectMapping::apartmentTypeIds($projectName);
         $aptTypeId = $aptTypeIds[0] ?? null;
         if ($aptTypeId === null) {
-            throw new RuntimeException('Apartment entity type id is not configured for project '.$projectName);
+            throw new RuntimeException(BridgeSupport::trans('error.apartment_type_not_configured', ['project' => $projectName], $projectName));
         }
         $aptRes = $bitrix->call('crm.item.get', [
             'entityTypeId' => $aptTypeId,
@@ -170,12 +171,12 @@ class UnitService
         ]);
         $apartment = $aptRes['result']['item'] ?? null;
         if (! is_array($apartment)) {
-            throw new RuntimeException('Failed to get apartment data from Bitrix24 for room sync');
+            throw new RuntimeException(BridgeSupport::trans('error.apartment_fetch_failed_room', [], $projectName));
         }
         $rentType = ProjectMapping::resolveRentType($apartment, $projectName);
         if ($rentType !== 'rooms') {
             throw new InvalidArgumentException(
-                'Room synchronization is allowed only for apartments with rent type "rooms". Current rent type: '.$rentType
+                BridgeSupport::trans('error.rent_type_not_rooms', [], $projectName).': '.$rentType
             );
         }
 
@@ -190,7 +191,9 @@ class UnitService
         if ($parentUnitId === null) {
             $parent = $this->almaApi->unitByExternalId($apartmentBitrixId);
             if ($parent === null || empty($parent['id'])) {
-                throw new RuntimeException('Parent apartment not found in Alma external_id='.$apartmentBitrixId);
+                throw new RuntimeException(
+                    BridgeSupport::trans('error.apartment_not_found', ['id' => $apartmentBitrixId], $projectName)
+                );
             }
             $parentUnitId = $parent['id'];
         }
@@ -198,17 +201,26 @@ class UnitService
         $numberField = ProjectMapping::getUnitField('number', $projectName);
         $numberRaw = ProjectMapping::itemValue($unit, $numberField);
         if (is_array($numberRaw)) {
-            $numberRaw = $numberRaw[0] ?? '';
+            $numberRaw = $numberRaw[0] ?? null;
         }
         $numberMap = ProjectMapping::unitNumbers($projectName);
         $number = ($numberRaw !== null && $numberRaw !== '')
             ? ($numberMap[(string) $numberRaw] ?? (string) $numberRaw)
-            : '';
+            : '0';
+        if ($number === '') {
+            $number = '0';
+        }
 
         $goal = ProjectMapping::itemValue($unit, ProjectMapping::getUnitField('goal_rent_cost', $projectName));
         if ($goal === null || $goal === '') {
             $goal = ProjectMapping::itemValue($unit, ProjectMapping::getUnitField('goal_rent_cost_alt', $projectName));
         }
+        $goalRentCost = ($goal === null || $goal === '') ? 0.0 : (float) $goal;
+        $internalAreaRaw = ProjectMapping::itemValue(
+            $unit,
+            ProjectMapping::getUnitField('internal_area', $projectName)
+        );
+        $internalArea = ($internalAreaRaw === null || $internalAreaRaw === '') ? 0.0 : (float) $internalAreaRaw;
 
         $name = trim((string) ($unit['title'] ?? ('Room '.$bitrixId)));
         $payload = [
@@ -217,21 +229,14 @@ class UnitService
             'number' => $number,
             'name' => $name,
             'header' => $name,
-            // Alma requires photos on room create (legacy always sent []).
             'photos' => [],
-            'internal_area' => ProjectMapping::itemValue(
-                $unit,
-                ProjectMapping::getUnitField('internal_area', $projectName)
-            ),
-            'goal_rent_cost' => $goal,
+            'internal_area' => $internalArea,
+            'goal_rent_cost' => $goalRentCost,
         ];
 
-        $result = $this->almaApi->upsertRoom($bitrixId, array_filter(
-            $payload,
-            static fn ($v) => $v !== null && $v !== ''
-        ));
+        $result = $this->almaApi->upsertRoom($bitrixId, $payload);
 
-        BridgeSupport::log()->info('Unit/room sync succeeded', [
+        BridgeSupport::log()->info(BridgeSupport::trans('log.unit_sync_ok', [], $projectName), [
             'unit_id' => $bitrixId,
             'method' => $result['method'],
             'alma_id' => $result['response']['id'] ?? null,

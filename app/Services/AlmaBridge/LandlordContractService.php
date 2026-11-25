@@ -60,7 +60,7 @@ class LandlordContractService
             ]);
             $item = $res['result']['item'] ?? null;
             if (! is_array($item)) {
-                throw new RuntimeException('Landlord contract not found');
+                throw new RuntimeException(BridgeSupport::trans('error.landlord_not_found_bitrix', [], $projectName));
             }
 
             if (! empty($options['skip_if_integration_update'])) {
@@ -71,7 +71,7 @@ class LandlordContractService
                     $item,
                     $bitrix->restUserId()
                 )) {
-                    BridgeSupport::log()->info('Landlord contract sync skipped: webhook echo from Alma timeline comment', [
+                    BridgeSupport::log()->info(BridgeSupport::trans('log.landlord_echo_skip', [], $projectName), [
                         'contract_id' => $bitrixId,
                     ]);
 
@@ -82,21 +82,23 @@ class LandlordContractService
             $apartmentField = ProjectMapping::landlordContractField('apartment_id', $projectName);
             $apartmentExternalId = (string) (ProjectMapping::itemValue($item, $apartmentField) ?? '');
             if ($apartmentExternalId === '') {
-                throw new InvalidArgumentException('Apartment is not linked to landlord contract');
+                throw new InvalidArgumentException(BridgeSupport::trans('error.apartment_not_linked_landlord', [], $projectName));
             }
-            $unit = $this->almaApi->rentalObjectByBitrixId($apartmentExternalId);
+            $unit = $this->almaApi->unitByExternalId($apartmentExternalId);
             if ($unit === null || empty($unit['id'])) {
-                throw new RuntimeException('Apartment not found in Alma');
+                throw new RuntimeException(
+                    BridgeSupport::trans('error.apartment_not_found', ['id' => $apartmentExternalId], $projectName)
+                );
             }
 
             $contactId = $item['contactId'] ?? null;
             if (! $contactId) {
-                throw new InvalidArgumentException('Landlord contact is empty');
+                throw new InvalidArgumentException(BridgeSupport::trans('error.landlord_contact_empty', [], $projectName));
             }
             $contactRes = $bitrix->call('crm.contact.get', ['id' => $contactId]);
             $contact = $contactRes['result'] ?? null;
             if (! is_array($contact)) {
-                throw new RuntimeException('Landlord contact not found');
+                throw new RuntimeException(BridgeSupport::trans('error.landlord_contact_not_found', [], $projectName));
             }
             $emailField = ProjectMapping::getLandlordField('email', $projectName);
             $clientData = BridgeSupport::contactToClient($contact, $emailField, $projectName);
@@ -107,7 +109,20 @@ class LandlordContractService
                 30
             )->block(15, function () use ($clientData, $clientExternalId) {
                 $existingClient = $this->almaApi->clientByExternalId($clientExternalId);
-                if ($existingClient !== null) {
+                if ($existingClient !== null && isset($existingClient['id'])) {
+                    $patch = array_filter([
+                        'first_name' => $clientData['first_name'] ?? null,
+                        'last_name' => $clientData['last_name'] ?? null,
+                        'phone' => $clientData['phone'] ?? null,
+                        'email' => ($clientData['email'] ?? '') !== '' ? mb_strtolower(trim((string) $clientData['email'])) : null,
+                        'country' => $clientData['country'] ?? null,
+                        'passport' => $clientData['passport'] ?? null,
+                        'id_scan' => $clientData['id_scan'] ?? null,
+                    ], static fn ($v) => $v !== null && $v !== '');
+                    if ($patch !== []) {
+                        $this->almaApi->updateClient((int) $existingClient['id'], $patch);
+                    }
+
                     return $existingClient;
                 }
 
@@ -116,10 +131,12 @@ class LandlordContractService
                     'first_name' => $clientData['first_name'] ?? '',
                     'last_name' => $clientData['last_name'] ?? '',
                     'phone' => $clientData['phone'] ?? '',
-                    'email' => ($clientData['email'] ?? '') !== '' ? $clientData['email'] : null,
+                    'email' => ($clientData['email'] ?? '') !== '' ? mb_strtolower(trim((string) $clientData['email'])) : null,
                     'country' => $clientData['country'] ?? 4,
+                    'birthday' => '1999-06-03T00:00:00Z',
                     'passport' => $clientData['passport'] ?? null,
                     'id_scan' => $clientData['id_scan'] ?? null,
+                    'is_send_password_when_creating' => false,
                 ], static fn ($v) => $v !== null && $v !== '');
 
                 return $this->almaApi->createClient($payload);
@@ -132,15 +149,26 @@ class LandlordContractService
             if (is_array($workRaw)) {
                 $workRaw = $workRaw[0] ?? null;
             }
+            $workModel = ProjectMapping::mapWorkModel($workRaw, $projectName);
+            if ($workModel === null) {
+                throw new InvalidArgumentException(BridgeSupport::trans('error.unknown_work_model', ['type' => json_encode($workRaw)], $projectName));
+            }
+
+            $startDate = BridgeSupport::formatDateForAlma(ProjectMapping::itemValue($item, $startField));
+            $endDate = BridgeSupport::formatDateForAlma(ProjectMapping::itemValue($item, $endField));
+            if ($startDate === '' || $endDate === '') {
+                throw new InvalidArgumentException(BridgeSupport::trans('error.dates_required_landlord', [], $projectName));
+            }
 
             $payload = [
                 'external_id' => (string) ($item['id'] ?? $bitrixId),
                 'name' => (string) ($item['title'] ?? ''),
                 'client_id' => $existingClient['id'],
                 'unit_id' => $unit['id'],
-                'start_date' => BridgeSupport::formatDateForAlma(ProjectMapping::itemValue($item, $startField)),
-                'end_date' => BridgeSupport::formatDateForAlma(ProjectMapping::itemValue($item, $endField)),
-                'work_model' => ProjectMapping::mapWorkModel($workRaw, $projectName),
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'sales_contract_date' => $startDate,
+                'work_model' => $workModel,
             ];
 
             $scanMap = [
@@ -182,10 +210,10 @@ class LandlordContractService
 
             if (! empty($options['force_create'])) {
                 if ($existing !== null) {
-                    throw new RuntimeException('Landlord contract already exists');
+                    throw new RuntimeException(BridgeSupport::trans('error.landlord_exists_use_update', [], $projectName));
                 }
                 $created = $this->almaApi->createLandlordContract($payload);
-                BridgeSupport::log()->info('Landlord contract sync succeeded', [
+                BridgeSupport::log()->info(BridgeSupport::trans('log.landlord_sync_ok', [], $projectName), [
                     'contract_id' => $bitrixId,
                     'method' => 'POST',
                 ]);
@@ -195,16 +223,18 @@ class LandlordContractService
                     $llTypeId,
                     $bitrixId,
                     ['method' => 'POST', 'response' => $created],
-                    $existingClient['id'] ?? null
+                    $existingClient['id'] ?? null,
+                    $projectName
                 );
             }
 
             if (! empty($options['force_update']) || $existing !== null) {
                 if ($existing === null) {
-                    throw new RuntimeException('Landlord contract not found in Alma');
+                    throw new RuntimeException(BridgeSupport::trans('error.landlord_not_found_use_create', [], $projectName));
                 }
+                unset($payload['client_id']);
                 $updated = $this->almaApi->updateLandlordContract($existing['id'], $payload);
-                BridgeSupport::log()->info('Landlord contract sync succeeded', [
+                BridgeSupport::log()->info(BridgeSupport::trans('log.landlord_sync_ok', [], $projectName), [
                     'contract_id' => $bitrixId,
                     'method' => 'PATCH',
                 ]);
@@ -213,7 +243,7 @@ class LandlordContractService
             }
 
             $created = $this->almaApi->createLandlordContract($payload);
-            BridgeSupport::log()->info('Landlord contract sync succeeded', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.landlord_sync_ok', [], $projectName), [
                 'contract_id' => $bitrixId,
                 'method' => 'POST',
             ]);
@@ -223,10 +253,51 @@ class LandlordContractService
                 $llTypeId,
                 $bitrixId,
                 ['method' => 'POST', 'response' => $created],
-                $existingClient['id'] ?? null
+                $existingClient['id'] ?? null,
+                $projectName
             );
         } catch (Throwable $e) {
-            BridgeSupport::log()->error('Webhook: landlord contract sync failed', [
+            try {
+                $almaUnitId = null;
+                $periodStart = null;
+                $periodEnd = null;
+                $apartmentExternalId = '';
+                if (isset($item) && is_array($item)) {
+                    $apartmentField = ProjectMapping::landlordContractField('apartment_id', $projectName);
+                    $apartmentExternalId = (string) (ProjectMapping::itemValue($item, $apartmentField) ?? '');
+                    if ($apartmentExternalId !== '') {
+                        $almaUnitId = $this->almaApi->unitByExternalId($apartmentExternalId)['id'] ?? null;
+                    }
+                    $periodStart = ProjectMapping::itemValue(
+                        $item,
+                        ProjectMapping::landlordContractField('start_date', $projectName)
+                    );
+                    $periodEnd = ProjectMapping::itemValue(
+                        $item,
+                        ProjectMapping::landlordContractField('end_date', $projectName)
+                    );
+                }
+                if ($apartmentExternalId === '') {
+                    $apartmentExternalId = (string) (BridgeSupport::extractBitrixIdFromMessage($e->getMessage()) ?? '');
+                }
+                BridgeSupport::addCrmTimelineComment(
+                    $bitrix,
+                    $llTypeId,
+                    $bitrixId,
+                    BridgeSupport::formatSyncErrorComment(
+                        $e->getMessage(),
+                        $almaUnitId,
+                        $periodStart,
+                        $periodEnd,
+                        [
+                            'project' => $projectName,
+                            'bitrix_apartment_id' => $apartmentExternalId !== '' ? $apartmentExternalId : null,
+                        ]
+                    )
+                );
+            } catch (Throwable) {
+            }
+            BridgeSupport::log()->error(BridgeSupport::trans('log.landlord_sync_failed', [], $projectName), [
                 'entity_id' => $bitrixId,
                 'project' => $projectName,
                 'error' => $e->getMessage(),
@@ -247,6 +318,7 @@ class LandlordContractService
         int|string $bitrixId,
         array $result,
         int|string|null $almaClientId = null,
+        ?string $projectName = null,
     ): array {
         if (($result['method'] ?? '') !== 'POST') {
             return $result;
@@ -264,10 +336,10 @@ class LandlordContractService
                 $bitrix,
                 $entityTypeId,
                 $bitrixId,
-                BridgeSupport::formatContractCreatedComment($clientId)
+                BridgeSupport::formatContractCreatedComment($clientId, $projectName)
             );
         } catch (Throwable $commentError) {
-            BridgeSupport::log()->warning('Failed to add Bitrix success comment on landlord contract', [
+            BridgeSupport::log()->warning(BridgeSupport::trans('log.landlord_comment_failed', [], $projectName), [
                 'contract_id' => $bitrixId,
                 'error' => $commentError->getMessage(),
             ]);

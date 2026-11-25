@@ -115,6 +115,20 @@ Bridge **не** патчит `external_id` клиентов из contacts-кэш
 
 `POST /api/webhooks/bitrix/alma`: сначала `auth.domain` → проект (`Dubai` / `HongKong`), затем **обязательный** токен только этого проекта (`PROJECT_DUBAI_WEBHOOK_TOKEN` / `PROJECT_HONGKONG_WEBHOOK_TOKEN`) — из body/`auth.application_token` или заголовка `X-Alma-Bridge-Token`. Пустой project token → reject (fail closed). Общего токена на оба портала нет. Deal-события без handler → `422`. REST `project` — только `Dubai` \| `HongKong`.
 
+## Ops: частые ERROR в логе (не глотать в коде)
+
+Канал `alma_bridge` → `storage/logs/alma_bridge-*.log`. Срез 20–23.11: `storage/logs/ops-alma-bridge-2026-11-20_23.txt`.
+
+| Ошибка Alma | Что делать |
+|---|---|
+| `Contract is already archived` | Не слать update из B24 / разархивировать в Alma |
+| `Apartment not found in Alma` | Создать/связать realty с нужным `external_id` |
+| `sales_contract_date` / `email` / `last_name` required | Дозаполнить поля в Bitrix до вебхука |
+| `Client with received email already exists` | Дубль клиента в Alma — сверить email / `external_id` |
+| unit intersections / archive edit forbidden | Бизнес-состояние в Alma, править данные |
+
+Кодом не маскировать 400: чинить источник в B24/Alma.
+
 ## Безопасность (legacy)
 
 Публичный `config.env` / `.git` / логи на `alma.colifeb24apps.com` закрыты в nginx. Ключи, которые светились, нужно **ротировать**. Новые REST — только с `X-Api-Key`.

@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -306,21 +308,32 @@ class GoogleSheetsApi
     }
 
     /**
-     * Authenticated Google GET with 429 retries.
+     * Authenticated Google GET with retries on 429 / 503 / connection timeout.
      *
      * @param  array<string, scalar>  $query
      */
-    private function googleGet(string $url, array $query, string $label): \Illuminate\Http\Client\Response
+    private function googleGet(string $url, array $query, string $label): Response
     {
         $attempts = 5;
         $response = null;
-        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
-            $response = Http::withToken($this->accessToken())
-                ->acceptJson()
-                ->timeout((int) config('services.landlord_finance.timeout', 60))
-                ->get($url, $query);
 
-            if ($response->status() !== 429) {
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            try {
+                $response = Http::withToken($this->accessToken())
+                    ->acceptJson()
+                    ->timeout((int) config('services.landlord_finance.timeout', 60))
+                    ->get($url, $query);
+            } catch (ConnectionException $e) {
+                if ($attempt >= $attempts) {
+                    throw new RuntimeException($label.' failed: '.$e->getMessage(), 0, $e);
+                }
+
+                usleep((int) (min(30, 2 ** $attempt) * 1_000_000));
+
+                continue;
+            }
+
+            if (! in_array($response->status(), [429, 503], true) || $attempt >= $attempts) {
                 break;
             }
 
@@ -337,34 +350,13 @@ class GoogleSheetsApi
     }
 
     /**
-     * GET Sheets API with retries on HTTP 429.
+     * GET Sheets API with the same Google retry policy.
      *
      * @param  array<string, scalar>  $query
      */
-    private function sheetsGet(string $url, array $query, string $label): \Illuminate\Http\Client\Response
+    private function sheetsGet(string $url, array $query, string $label): Response
     {
-        $attempts = 5;
-        $response = null;
-        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
-            $response = Http::withToken($this->accessToken())
-                ->acceptJson()
-                ->timeout((int) config('services.landlord_finance.timeout', 60))
-                ->get($url, $query);
-
-            if ($response->status() !== 429) {
-                break;
-            }
-
-            usleep((int) (min(30, 2 ** $attempt) * 1_000_000));
-        }
-
-        if ($response === null || $response->failed()) {
-            throw new RuntimeException(
-                'Google Sheets '.$label.' failed ('.($response?->status() ?? 0).'): '.($response?->body() ?? '')
-            );
-        }
-
-        return $response;
+        return $this->googleGet($url, $query, 'Google Sheets '.$label);
     }
 
     /**

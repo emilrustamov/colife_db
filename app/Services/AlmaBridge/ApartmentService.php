@@ -27,7 +27,7 @@ class ApartmentService
         array $options = []
     ): array {
         if (! BridgeSupport::enabled()) {
-            BridgeSupport::log()->info('Alma bridge disabled; apartment upsert skipped', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.bridge_disabled_apartment', [], $projectName), [
                 'apartment_id' => $bitrixId,
                 'project' => $projectName,
             ]);
@@ -47,7 +47,7 @@ class ApartmentService
             ]);
             $apt = $res['result']['item'] ?? null;
             if (! is_array($apt)) {
-                throw new RuntimeException('Apartment not found in Bitrix24');
+                throw new RuntimeException(BridgeSupport::trans('error.apartment_not_found_bitrix', [], $projectName));
             }
 
             if (! empty($options['skip_if_integration_update'])) {
@@ -58,7 +58,7 @@ class ApartmentService
                     $apt,
                     $bitrix->restUserId()
                 )) {
-                    BridgeSupport::log()->info('Apartment sync skipped: webhook echo from Alma comment', [
+                    BridgeSupport::log()->info(BridgeSupport::trans('log.apartment_echo_skip', [], $projectName), [
                         'apartment_id' => $bitrixId,
                     ]);
 
@@ -81,7 +81,7 @@ class ApartmentService
                         $this->almaApi->archiveBuildingIfEmpty($buildingId);
                     }
                 }
-                BridgeSupport::log()->info('Apartment archived in Alma', [
+                BridgeSupport::log()->info(BridgeSupport::trans('log.apartment_archived', [], $projectName), [
                     'apartment_id' => $bitrixId,
                     'stage' => $stage,
                 ]);
@@ -89,8 +89,8 @@ class ApartmentService
                 return ['method' => 'ARCHIVE', 'external_id' => (string) $bitrixId];
             }
 
-            if ($stage !== '' && $allowedStages !== [] && ! in_array($stage, $allowedStages, true)) {
-                BridgeSupport::log()->info('Apartment sync skipped: stage not allowed', [
+            if ($allowedStages !== [] && ! in_array($stage, $allowedStages, true)) {
+                BridgeSupport::log()->info(BridgeSupport::trans('log.apartment_stage_skip', [], $projectName), [
                     'apartment_id' => $bitrixId,
                     'stage' => $stage,
                 ]);
@@ -110,7 +110,7 @@ class ApartmentService
             $building = $this->almaApi->getOrCreateBuilding($buildingName, $projectId > 0 ? $projectId : null);
             $buildingId = $building['id'] ?? null;
             if ($buildingId === null) {
-                throw new RuntimeException("Failed to get building '{$buildingName}'");
+                throw new RuntimeException(BridgeSupport::trans('error.building_failed', ['name' => $buildingName], $projectName));
             }
             if (! empty($building['is_archived'])) {
                 $this->almaApi->setBuildingArchived($buildingId, false);
@@ -126,6 +126,9 @@ class ApartmentService
             $propertyRaw = ProjectMapping::itemValue($apt, $propertyTypeField);
             if (is_array($propertyRaw)) {
                 $propertyRaw = $propertyRaw[0] ?? null;
+            }
+            if ($propertyRaw === null || $propertyRaw === '') {
+                $propertyRaw = '52';
             }
             $propertyMap = $map['property_type_mapping'] ?? [];
             $bedroomsMap = $map['bedrooms_mapping'] ?? [];
@@ -258,10 +261,10 @@ class ApartmentService
                             $bitrix,
                             $entityTypeId,
                             $bitrixId,
-                            BridgeSupport::formatApartmentCreatedComment($almaUnitId)
+                            BridgeSupport::formatApartmentCreatedComment($almaUnitId, $projectName)
                         );
                     } catch (Throwable $commentError) {
-                        BridgeSupport::log()->warning('Failed to add Bitrix success comment on apartment', [
+                        BridgeSupport::log()->warning(BridgeSupport::trans('log.apartment_comment_failed', [], $projectName), [
                             'apartment_id' => $bitrixId,
                             'error' => $commentError->getMessage(),
                         ]);
@@ -269,7 +272,7 @@ class ApartmentService
                 }
             }
 
-            BridgeSupport::log()->info('Apartment sync succeeded', [
+            BridgeSupport::log()->info(BridgeSupport::trans('log.apartment_sync_ok', [], $projectName), [
                 'apartment_id' => $bitrixId,
                 'method' => $result['method'],
                 'alma_id' => $result['response']['id'] ?? null,
@@ -282,11 +285,20 @@ class ApartmentService
                     $bitrix,
                     $entityTypeId,
                     $bitrixId,
-                    BridgeSupport::formatSyncErrorComment($e->getMessage())
+                    BridgeSupport::formatSyncErrorComment(
+                        $e->getMessage(),
+                        null,
+                        null,
+                        null,
+                        [
+                            'project' => $projectName,
+                            'bitrix_apartment_id' => $bitrixId,
+                        ]
+                    )
                 );
             } catch (Throwable) {
             }
-            BridgeSupport::log()->error('Webhook: apartment sync failed', [
+            BridgeSupport::log()->error(BridgeSupport::trans('log.apartment_sync_failed', [], $projectName), [
                 'entity_id' => $bitrixId,
                 'project' => $projectName,
                 'error' => $e->getMessage(),

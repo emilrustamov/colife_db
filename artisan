@@ -6,6 +6,15 @@ use Symfony\Component\Console\Input\ArgvInput;
 
 define('LARAVEL_START', microtime(true));
 
+if (getenv('XDG_CONFIG_HOME') === false || getenv('XDG_CONFIG_HOME') === '') {
+    $xdg = __DIR__.'/storage/.config';
+    if (! is_dir($xdg)) {
+        mkdir($xdg, 0775, true);
+    }
+    putenv('XDG_CONFIG_HOME='.$xdg);
+    $_SERVER['XDG_CONFIG_HOME'] = $xdg;
+}
+
 // Register the Composer autoloader...
 require __DIR__.'/vendor/autoload.php';
 

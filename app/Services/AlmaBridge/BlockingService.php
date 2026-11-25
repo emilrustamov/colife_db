@@ -53,7 +53,7 @@ class BlockingService
             $existing = $this->almaApi->tenantByExternalId($externalId);
             if ($existing !== null) {
                 if (BridgeSupport::isAlmaContractArchived($existing)) {
-                    BridgeSupport::log()->info('Blocking already archived', ['external_id' => $externalId]);
+                    BridgeSupport::log()->info(BridgeSupport::trans('log.blocking_already_archived', [], $projectName), ['external_id' => $externalId]);
 
                     return ['method' => 'ARCHIVE', 'external_id' => $externalId, 'already' => true];
                 }
@@ -64,7 +64,7 @@ class BlockingService
                         throw $e;
                     }
                 }
-                BridgeSupport::log()->info('Blocking contract archived', ['external_id' => $externalId]);
+                BridgeSupport::log()->info(BridgeSupport::trans('log.blocking_archived', [], $projectName), ['external_id' => $externalId]);
 
                 return ['method' => 'ARCHIVE', 'external_id' => $externalId];
             }
@@ -92,11 +92,13 @@ class BlockingService
         $apartmentRaw = $this->firstProp($element, self::PROP_ENTITY_ID);
         $apartmentId = $this->normalizeEntityId($apartmentRaw);
         if ($apartmentId === null) {
-            throw new RuntimeException('Blocking list element has empty apartment id');
+            throw new RuntimeException(BridgeSupport::trans('error.blocking_apartment_empty', [], $projectName));
         }
-        $unit = $this->almaApi->rentalObjectByBitrixId((string) $apartmentId);
+        $unit = $this->almaApi->unitByExternalId((string) $apartmentId);
         if ($unit === null || empty($unit['id'])) {
-            throw new RuntimeException('Apartment not found in Alma for blocking');
+            throw new RuntimeException(
+                BridgeSupport::trans('error.apartment_not_found', ['id' => $apartmentId], $projectName)
+            );
         }
 
         $endDate = $this->normalizeDate($this->firstProp($element, self::PROP_END)) ?? self::DEFAULT_END;
@@ -119,19 +121,19 @@ class BlockingService
                     'external_id' => $externalId.'_old_'.$existing['id'],
                 ]);
                 $created = $this->almaApi->createTenantContract($payload);
-                BridgeSupport::log()->info('Blocking contract recreated', ['external_id' => $externalId]);
+                BridgeSupport::log()->info(BridgeSupport::trans('log.blocking_recreated', [], $projectName), ['external_id' => $externalId]);
 
                 return ['method' => 'POST', 'response' => $created];
             }
             unset($payload['client_id']);
             $updated = $this->almaApi->updateTenantContract($existing['id'], $payload);
-            BridgeSupport::log()->info('Blocking contract updated', ['external_id' => $externalId]);
+            BridgeSupport::log()->info(BridgeSupport::trans('log.blocking_updated', [], $projectName), ['external_id' => $externalId]);
 
             return ['method' => 'PATCH', 'response' => $updated];
         }
 
         $created = $this->almaApi->createTenantContract($payload);
-        BridgeSupport::log()->info('Blocking contract created', ['external_id' => $externalId]);
+        BridgeSupport::log()->info(BridgeSupport::trans('log.blocking_created', [], $projectName), ['external_id' => $externalId]);
 
         return ['method' => 'POST', 'response' => $created];
     }
@@ -143,7 +145,7 @@ class BlockingService
     {
         $iblockId = (int) (ProjectMapping::fields($projectName)['blocking_list_iblock_id'] ?? 0);
         if ($iblockId <= 0) {
-            throw new RuntimeException('Blocking list not configured');
+            throw new RuntimeException(BridgeSupport::trans('error.blocking_list_not_configured', [], $projectName));
         }
         $bitrix = BitrixWebhookClient::forProject($projectName);
         $elRes = $bitrix->call('lists.element.get', [
@@ -154,7 +156,7 @@ class BlockingService
         $raw = $elRes['result'] ?? [];
         $element = isset($raw['ID']) ? $raw : (is_array($raw) && isset($raw[0]) ? $raw[0] : null);
         if (! is_array($element) || $element === []) {
-            throw new RuntimeException('List element not found');
+            throw new RuntimeException(BridgeSupport::trans('error.list_element_not_found', [], $projectName));
         }
 
         return $element;

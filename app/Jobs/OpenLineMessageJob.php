@@ -30,7 +30,7 @@ class OpenLineMessageJob implements ShouldQueue
     public const INITIAL_DELAY_SECONDS = 60;
 
     /**
-     * Delay between NO_DEAL retries (seconds).
+     * Delay between NO_DEAL / Bitrix 5xx retries (seconds).
      */
     public const RETRY_DELAY_SECONDS = 60;
 
@@ -56,22 +56,14 @@ class OpenLineMessageJob implements ShouldQueue
                 'error' => $e->getMessage(),
             ]);
         } catch (OlDealNotReadyException $e) {
-            if ($this->attempts() < $this->tries) {
-                Log::channel('bitrix_open_lines')->info('OL_SOURCE_NO_DEAL_RETRY', [
-                    'chat_id' => (int) data_get($this->packet, 'chat.id', 0),
-                    'attempt' => $this->attempts(),
-                    'release_in' => self::RETRY_DELAY_SECONDS,
-                ]);
-                $this->release(self::RETRY_DELAY_SECONDS);
-
-                return;
+            $this->retryOrGiveUp('OL_SOURCE_NO_DEAL', $e);
+        } catch (Throwable $e) {
+            if (! str_contains($e->getMessage(), 'INTERNAL_SERVER_ERROR')
+                && ! preg_match('/status code 5\d\d\b/', $e->getMessage())) {
+                throw $e;
             }
 
-            Log::channel('bitrix_open_lines')->warning('OL_SOURCE_NO_DEAL_GAVE_UP', [
-                'chat_id' => (int) data_get($this->packet, 'chat.id', 0),
-                'attempts' => $this->attempts(),
-                'error' => $e->getMessage(),
-            ]);
+            $this->retryOrGiveUp('OL_SOURCE_BITRIX', $e, true);
         }
     }
 
@@ -86,5 +78,35 @@ class OpenLineMessageJob implements ShouldQueue
             'message_id' => (int) data_get($this->packet, 'message.id', 0),
             'error' => $exception?->getMessage(),
         ]);
+    }
+
+    /**
+     * Release for another attempt or log give-up (and rethrow when needed).
+     */
+    private function retryOrGiveUp(string $marker, Throwable $e, bool $rethrowWhenDone = false): void
+    {
+        $chatId = (int) data_get($this->packet, 'chat.id', 0);
+
+        if ($this->attempts() < $this->tries) {
+            Log::channel('bitrix_open_lines')->info($marker.'_RETRY', [
+                'chat_id' => $chatId,
+                'attempt' => $this->attempts(),
+                'release_in' => self::RETRY_DELAY_SECONDS,
+                'error' => $e->getMessage(),
+            ]);
+            $this->release(self::RETRY_DELAY_SECONDS);
+
+            return;
+        }
+
+        Log::channel('bitrix_open_lines')->warning($marker.'_GAVE_UP', [
+            'chat_id' => $chatId,
+            'attempts' => $this->attempts(),
+            'error' => $e->getMessage(),
+        ]);
+
+        if ($rethrowWhenDone) {
+            throw $e;
+        }
     }
 }
