@@ -109,6 +109,7 @@ class LandlordFinanceBitrixReconcile
     private function checkEntry(LandlordFinanceSheet $entry): array
     {
         $almaLandlord = trim((string) $entry->landlord_id);
+        $almaLandlord2 = trim((string) ($entry->landlord_id_2 ?? ''));
         $almaUnit = trim((string) $entry->apart_id);
         $base = [
             'registry_id' => $entry->id,
@@ -116,6 +117,7 @@ class LandlordFinanceBitrixReconcile
             'sheet_name' => $entry->sheet_name,
             'title' => $entry->title,
             'alma_landlord_external_id' => $almaLandlord,
+            'alma_landlord_external_id_2' => $almaLandlord2 !== '' ? $almaLandlord2 : null,
             'alma_apart_external_id' => $almaUnit,
         ];
 
@@ -135,7 +137,8 @@ class LandlordFinanceBitrixReconcile
         );
         $bitrixOwnershipId = (int) ($ownership['id'] ?? 0);
 
-        $ownerMatch = $bitrixContactId !== '' && $bitrixContactId === $almaLandlord;
+        $ownerIds = array_values(array_filter([$almaLandlord, $almaLandlord2], static fn (string $id): bool => $id !== ''));
+        $ownerMatch = $bitrixContactId !== '' && in_array($bitrixContactId, $ownerIds, true);
         $apartmentMatch = $bitrixApartmentId !== '' && $bitrixApartmentId === $almaUnit;
 
         if ($ownerMatch && $apartmentMatch) {
@@ -153,7 +156,10 @@ class LandlordFinanceBitrixReconcile
 
         $parts = [];
         if (! $ownerMatch) {
-            $parts[] = 'owner external_id Alma='.$almaLandlord.' Bitrix contactId='.($bitrixContactId !== '' ? $bitrixContactId : '∅');
+            $almaSide = $almaLandlord2 !== ''
+                ? $almaLandlord.'|'.$almaLandlord2
+                : $almaLandlord;
+            $parts[] = 'owner external_id Alma='.$almaSide.' Bitrix contactId='.($bitrixContactId !== '' ? $bitrixContactId : '∅');
         }
         if (! $apartmentMatch) {
             $parts[] = 'apartment external_id Alma='.$almaUnit.' Bitrix='.($bitrixApartmentId !== '' ? $bitrixApartmentId : '∅');

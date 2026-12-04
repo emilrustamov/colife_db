@@ -20,7 +20,7 @@ class UnitStayProfile extends SpaProfile
     {
         return [
             'id', 'title', 'stageId', 'createdTime', 'updatedTime', 'contactId',
-            'opportunity', 'currencyId', 'parentId2', 'parentId167',
+            'opportunity', 'currencyId', 'parentId2',
             'ufCrm20_1693919019', 'ufCrm20_1700215654', 'ufCrm20Deal',
             'ufCrm20_1693561495', 'ufCrm20TypeOfDeal', 'ufCrm20TypeOfPayment',
             'ufCrm20_1744800159', 'ufCrm20_1744800193', 'ufCrm20HowManyMonths',
@@ -119,8 +119,7 @@ class UnitStayProfile extends SpaProfile
         $units = $context['units'];
         $unitId = $this->requireMappedId(
             $units,
-            BitrixValue::firstInt($item['parentId167'] ?? null)
-                ?? BitrixValue::firstInt($item['ufCrm20_1693919019'] ?? null),
+            BitrixValue::firstInt($item['ufCrm20_1693919019'] ?? null),
             'Unit link is empty',
             'Unit not found locally'
         );

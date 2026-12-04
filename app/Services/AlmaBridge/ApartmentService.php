@@ -17,7 +17,7 @@ class ApartmentService
     /**
      * Upsert Bitrix apartment SPA into Alma unit (+ rooms cascade when rent_type=rooms).
      *
-     * @param  array{skip_if_integration_update?: bool}  $options
+     * @param  array{skip_if_integration_update?: bool, ignore_stage?: bool}  $options
      * @return array<string, mixed>
      */
     public function upsert(
@@ -89,7 +89,11 @@ class ApartmentService
                 return ['method' => 'ARCHIVE', 'external_id' => (string) $bitrixId];
             }
 
-            if ($allowedStages !== [] && ! in_array($stage, $allowedStages, true)) {
+            if (
+                empty($options['ignore_stage'])
+                && $allowedStages !== []
+                && ! in_array($stage, $allowedStages, true)
+            ) {
                 BridgeSupport::log()->info(BridgeSupport::trans('log.apartment_stage_skip', [], $projectName), [
                     'apartment_id' => $bitrixId,
                     'stage' => $stage,

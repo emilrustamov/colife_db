@@ -367,9 +367,9 @@ class CollectLandlordFinance
             $entry->save();
         }
 
-        $landlordId = trim((string) ($entry->landlord_id ?? ''));
+        $landlordIds = $this->landlordIdsForPush($entry);
         $apartId = trim((string) ($entry->apart_id ?? ''));
-        if ($landlordId === '' || $apartId === '') {
+        if ($landlordIds === [] || $apartId === '') {
             throw new RuntimeException(
                 'Registry #'.($entry->id ?: 'new').' needs Alma landlord_id/apart_id (external_id from Alma or one-time sheet cells).'
             );
@@ -394,52 +394,76 @@ class CollectLandlordFinance
             $year = $target['year'];
             $range = $this->quoteSheet($sheetName).'!B'.$startRow.':M'.$endRow;
             $rows = $sheetsApi->values($entry->spreadsheet_id, $range);
-            $payload = $parser->buildPayload($landlordId, $apartId, $year, $rows);
 
-            if ($payload === []) {
-                $logger->info('No finance data for tab', [
+            foreach ($landlordIds as $landlordId) {
+                $payload = $parser->buildPayload($landlordId, $apartId, $year, $rows);
+
+                if ($payload === []) {
+                    $logger->info('No finance data for tab', [
+                        'id' => $entry->id,
+                        'sheet' => $sheetName,
+                        'year' => $year,
+                        'landlord_id' => $landlordId,
+                    ]);
+
+                    continue;
+                }
+
+                $logger->info('Landlord finance payload ready', [
+                    'id' => $entry->id,
+                    'spreadsheet_id' => $entry->spreadsheet_id,
+                    'sheet' => $sheetName,
+                    'landlord_id' => $landlordId,
+                    'apart_id' => $apartId,
+                    'bitrix_ownership_id' => $entry->bitrix_ownership_id,
+                    'year' => $year,
+                    'items' => count($payload),
+                    'dry_run' => $this->dryRun,
+                ]);
+
+                if ($this->dryRun) {
+                    continue;
+                }
+
+                $response = $almaApi->pushLandlordPropertyFinance($payload);
+                $processed += (int) ($response['processed_items'] ?? count($payload));
+                $skipped += (int) ($response['skipped_items'] ?? 0);
+
+                $logger->info('Landlord finance pushed', [
                     'id' => $entry->id,
                     'sheet' => $sheetName,
                     'year' => $year,
+                    'landlord_id' => $landlordId,
+                    'processed_items' => $response['processed_items'] ?? null,
+                    'skipped_items' => $response['skipped_items'] ?? null,
                 ]);
 
-                continue;
-            }
-
-            $logger->info('Landlord finance payload ready', [
-                'id' => $entry->id,
-                'spreadsheet_id' => $entry->spreadsheet_id,
-                'sheet' => $sheetName,
-                'landlord_id' => $landlordId,
-                'apart_id' => $apartId,
-                'bitrix_ownership_id' => $entry->bitrix_ownership_id,
-                'year' => $year,
-                'items' => count($payload),
-                'dry_run' => $this->dryRun,
-            ]);
-
-            if ($this->dryRun) {
-                continue;
-            }
-
-            $response = $almaApi->pushLandlordPropertyFinance($payload);
-            $processed += (int) ($response['processed_items'] ?? count($payload));
-            $skipped += (int) ($response['skipped_items'] ?? 0);
-
-            $logger->info('Landlord finance pushed', [
-                'id' => $entry->id,
-                'sheet' => $sheetName,
-                'year' => $year,
-                'processed_items' => $response['processed_items'] ?? null,
-                'skipped_items' => $response['skipped_items'] ?? null,
-            ]);
-
-            if ($delayMs > 0) {
-                usleep($delayMs * 1000);
+                if ($delayMs > 0) {
+                    usleep($delayMs * 1000);
+                }
             }
         }
 
         return ['processed' => $processed, 'skipped' => $skipped];
+    }
+
+    /**
+     * Landlord external_ids to push: primary and optional second owner.
+     *
+     * @return list<string>
+     */
+    private function landlordIdsForPush(LandlordFinanceSheet $entry): array
+    {
+        $ids = [];
+        foreach ([(string) ($entry->landlord_id ?? ''), (string) ($entry->landlord_id_2 ?? '')] as $raw) {
+            $id = trim($raw);
+            if ($id === '' || in_array($id, $ids, true)) {
+                continue;
+            }
+            $ids[] = $id;
+        }
+
+        return $ids;
     }
 
     /**

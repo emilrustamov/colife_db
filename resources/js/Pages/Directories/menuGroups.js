@@ -21,7 +21,7 @@ export const MENU_GROUPS = [
         id: 'realty',
         labelKey: 'menuGroupRealty',
         tone: 'amber',
-        keys: ['buildings', 'apartments', 'apartment-types', 'units', 'metro-stations'],
+        keys: ['buildings', 'apartments', 'apartment-types', 'units', 'metro-stations', 'districts', 'contract-types'],
     },
     {
         id: 'contracts',

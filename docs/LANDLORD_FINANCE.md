@@ -30,7 +30,7 @@ Google Sheets / Drive / Apps Script — только **чтение**. Пуст�
 
 В `landlord_property_finance` уходят **external_id**:
 
-- `landlord_id` = Alma client.`external_id`
+- `landlord_id` = Alma client.`external_id` (если заполнен `landlord_id_2` — тот же пакет месяцев пушится и второму собственнику)
 - `unit_id` (поле Alma API) = наш `apart_id` = Alma unit.`external_id` (= Bitrix apartment id)
 
 Резолв ids при collect:
@@ -95,7 +95,7 @@ Schedule landlord-finance:collect (06:00 Europe/Moscow)
 
 - `spreadsheets.readonly`
 - `drive.readonly` (метаданные + поиск bound script; в GCP должен быть **включён Drive API**)
-- `script.projects.readonly` (чтение исходников Apps Script)
+- `script.projects` / `script.scriptapp` / `script.deployments` (чтение кода + снятие installable triggers через `scripts.run`)
 
 ```bash
 php artisan landlord-finance:google-auth

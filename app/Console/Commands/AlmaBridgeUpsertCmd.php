@@ -20,7 +20,8 @@ class AlmaBridgeUpsertCmd extends Command
         {id : Bitrix entity or list element id}
         {--project=Dubai : Dubai or HongKong}
         {--create : Force create for contract/landlord}
-        {--update : Force update for contract/landlord}';
+        {--update : Force update for contract/landlord}
+        {--force : Ignore apartment stage allowlist (manual only)}';
 
     protected $description = 'Manually upsert one Bitrix entity into Alma via Alma Bridge';
 
@@ -45,7 +46,12 @@ class AlmaBridgeUpsertCmd extends Command
 
         try {
             $result = match ($type) {
-                'apartment' => $apartments->upsert($id, $project),
+                'apartment' => $apartments->upsert(
+                    $id,
+                    $project,
+                    null,
+                    $this->option('force') ? ['ignore_stage' => true] : []
+                ),
                 'unit' => $units->upsert($id, $project),
                 'contract' => $this->runTenant($tenantContracts, $id, $project),
                 'landlord' => $this->runLandlord($landlordContracts, $id, $project),

@@ -16,7 +16,7 @@ class GoogleSheetsApi
 
     private const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
-    public const SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/script.projects.readonly';
+    public const SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/script.projects https://www.googleapis.com/auth/script.scriptapp https://www.googleapis.com/auth/script.deployments';
 
     /**
      * List worksheet titles for a spreadsheet.
