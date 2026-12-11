@@ -39,9 +39,28 @@ export const MENU_GROUPS = [
         id: 'olBot',
         labelKey: 'menuGroupOlBot',
         tone: 'violet',
-        keys: ['ol-bot-analytics', 'ol-bot-catalog', 'ol-bot-templates'],
+        keys: [
+            'ol-bot',
+            'ol-bot-analytics',
+            'ol-bot-catalog',
+            'ol-bot-templates',
+            'ol-bot-bots',
+            'ol-bot-sandbox',
+        ],
     },
 ];
+
+/** @type {Record<string, string[]>} */
+export const NESTED_MENU_CHILDREN = {
+    contacts: ['contact-phones', 'contact-emails'],
+    'ol-bot': [
+        'ol-bot-analytics',
+        'ol-bot-catalog',
+        'ol-bot-templates',
+        'ol-bot-bots',
+        'ol-bot-sandbox',
+    ],
+};
 
 export const MENU_TONE_CLASSES = {
     violet: {

@@ -22,6 +22,7 @@ class Contact extends Model
      */
     protected $fillable = [
         'id',
+        'portal_id',
         'bitrix_id',
         'first_name',
         'last_name',
@@ -48,6 +49,14 @@ class Contact extends Model
             'bitrix_updated_at' => 'datetime',
             'last_synced_at' => 'datetime',
         ];
+    }
+
+    /**
+     * @return BelongsTo<Portal, $this>
+     */
+    public function portal(): BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 
     /**

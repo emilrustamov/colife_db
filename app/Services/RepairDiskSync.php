@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\DiskSyncedFile;
+use App\Models\Portal;
 use App\Services\Disk\LocalStorage;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -123,6 +124,7 @@ class RepairDiskSync
                 }
 
                 $existing = DiskSyncedFile::query()
+                    ->where('portal_id', Portal::idByCode('ae'))
                     ->where('list_id', self::LIST_ID)
                     ->where('element_bitrix_id', $apartmentId)
                     ->where('field_code', $name)
@@ -157,6 +159,7 @@ class RepairDiskSync
 
                 DiskSyncedFile::query()->updateOrCreate(
                     [
+                        'portal_id' => Portal::idByCode('ae'),
                         'list_id' => self::LIST_ID,
                         'element_bitrix_id' => $apartmentId,
                         'field_code' => $name,

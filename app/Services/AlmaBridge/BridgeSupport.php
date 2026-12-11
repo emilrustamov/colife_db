@@ -70,12 +70,11 @@ class BridgeSupport
     }
 
     /**
-     * Map Bitrix contact to Alma client payload.
+     * Extract email from Bitrix contact (UF field or EMAIL multi-field).
      *
      * @param  array<string, mixed>  $contact
-     * @return array<string, mixed>
      */
-    public static function contactToClient(array $contact, ?string $emailField, string $projectName): array
+    public static function contactEmail(array $contact, ?string $emailField): string
     {
         $email = '';
         if ($emailField) {
@@ -93,6 +92,80 @@ class BridgeSupport
             }
         }
 
+        return mb_strtolower(trim($email));
+    }
+
+    /**
+     * Ordered unique contact ids from SPA item (contactIds, else contactId).
+     *
+     * @param  array<string, mixed>  $item
+     * @return list<int>
+     */
+    public static function linkedContactIds(array $item): array
+    {
+        $raw = $item['contactIds'] ?? null;
+        if (! is_array($raw) || $raw === []) {
+            $single = $item['contactId'] ?? $item['CONTACT_ID'] ?? null;
+            $raw = ($single !== null && $single !== '' && (int) $single > 0) ? [$single] : [];
+        }
+
+        $ids = [];
+        foreach ($raw as $id) {
+            $intId = (int) $id;
+            if ($intId <= 0 || in_array($intId, $ids, true)) {
+                continue;
+            }
+            $ids[] = $intId;
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Load linked Bitrix contact: first with email; single contact without email is allowed.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array<string, mixed>
+     */
+    public static function resolveLinkedContact(
+        BitrixWebhookClient $bitrix,
+        array $item,
+        ?string $emailField,
+        string $projectName,
+    ): array {
+        $ids = self::linkedContactIds($item);
+        if ($ids === []) {
+            throw new \InvalidArgumentException(self::trans('error.landlord_contact_empty', [], $projectName));
+        }
+
+        $first = null;
+        foreach ($ids as $contactId) {
+            $contactRes = $bitrix->call('crm.contact.get', ['id' => $contactId]);
+            $contact = $contactRes['result'] ?? null;
+            if (! is_array($contact)) {
+                throw new \RuntimeException(self::trans('error.landlord_contact_not_found', [], $projectName));
+            }
+            $first ??= $contact;
+            if (self::contactEmail($contact, $emailField) !== '') {
+                return $contact;
+            }
+        }
+
+        if (count($ids) === 1 && is_array($first)) {
+            return $first;
+        }
+
+        throw new \InvalidArgumentException(self::trans('error.landlord_contact_email_missing', [], $projectName));
+    }
+
+    /**
+     * Map Bitrix contact to Alma client payload.
+     *
+     * @param  array<string, mixed>  $contact
+     * @return array<string, mixed>
+     */
+    public static function contactToClient(array $contact, ?string $emailField, string $projectName): array
+    {
         $phone = '';
         $phones = $contact['PHONE'] ?? [];
         if (is_array($phones) && isset($phones[0]['VALUE'])) {
@@ -109,7 +182,7 @@ class BridgeSupport
             'id' => (string) ($contact['ID'] ?? $contact['id'] ?? ''),
             'first_name' => (string) ($contact['NAME'] ?? ''),
             'last_name' => (string) ($contact['LAST_NAME'] ?? ''),
-            'email' => mb_strtolower(trim($email)),
+            'email' => self::contactEmail($contact, $emailField),
             'phone' => $phone,
             'country' => $nationality ?? 4,
         ];

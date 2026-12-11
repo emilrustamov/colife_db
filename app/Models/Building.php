@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Building extends Model
 {
@@ -20,6 +21,7 @@ class Building extends Model
      */
     protected $fillable = [
         'id',
+        'portal_id',
         'bitrix_id',
         'name',
         'pool',
@@ -54,5 +56,12 @@ class Building extends Model
             'last_synced_at' => 'datetime',
         ];
     }
-}
 
+    /**
+     * @return BelongsTo<Portal, $this>
+     */
+    public function portal(): BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
+    }
+}

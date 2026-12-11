@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\DiskSyncedFile;
+use App\Models\Portal;
 use App\Services\Disk\FileResolver;
 use App\Services\Disk\LocalStorage;
 use App\Services\Disk\FieldMap;
@@ -90,6 +91,244 @@ class DiskSync
         $logger->info('Disk sync completed', $stats);
 
         return $stats;
+    }
+
+    /**
+     * Dry-run reconcile of Bitrix list file refs vs local disk_synced_files + storage.
+     * Does not download, move, or mark deleted.
+     *
+     * @return array{
+     *     list_id: int,
+     *     portal_id: int,
+     *     bitrix_elements: int,
+     *     skipped_elements: int,
+     *     bitrix_files: int,
+     *     ok: int,
+     *     missing_row: int,
+     *     missing_file: int,
+     *     soft_deleted_present: int,
+     *     would_mark_deleted: int,
+     *     local_only_elements: int,
+     *     failed: int,
+     *     failed_ids: list<int>,
+     *     samples: array{
+     *         missing_row: list<array<string, mixed>>,
+     *         missing_file: list<array<string, mixed>>,
+     *         soft_deleted_present: list<array<string, mixed>>,
+     *         would_mark_deleted: list<array<string, mixed>>,
+     *         local_only_elements: list<int>
+     *     }
+     * }
+     */
+    public function reconcile(int $listId, ?int $elementId = null): array
+    {
+        $portalId = Portal::idByCode('ae');
+        $map = $this->fieldMap->load($listId);
+        if ($map['file_fields'] === []) {
+            throw new \RuntimeException('No CRM document file fields found in list '.$listId);
+        }
+
+        $items = $this->fetchElements($listId, $elementId);
+        $stats = [
+            'list_id' => $listId,
+            'portal_id' => $portalId,
+            'bitrix_elements' => 0,
+            'skipped_elements' => 0,
+            'bitrix_files' => 0,
+            'ok' => 0,
+            'missing_row' => 0,
+            'missing_file' => 0,
+            'soft_deleted_present' => 0,
+            'would_mark_deleted' => 0,
+            'local_only_elements' => 0,
+            'failed' => 0,
+            'failed_ids' => [],
+            'samples' => [
+                'missing_row' => [],
+                'missing_file' => [],
+                'soft_deleted_present' => [],
+                'would_mark_deleted' => [],
+                'local_only_elements' => [],
+            ],
+        ];
+
+        /** @var array<int, true> $seenElements */
+        $seenElements = [];
+
+        foreach ($items as $item) {
+            $bitrixId = (int) ($item['ID'] ?? 0);
+            if ($bitrixId <= 0) {
+                $stats['skipped_elements']++;
+
+                continue;
+            }
+
+            try {
+                $result = $this->reconcileElement($listId, $portalId, $item, $map, $stats);
+                if ($result['skipped']) {
+                    $stats['skipped_elements']++;
+                } else {
+                    $stats['bitrix_elements']++;
+                    $seenElements[$bitrixId] = true;
+                }
+            } catch (Throwable $e) {
+                $stats['failed']++;
+                $stats['failed_ids'][] = $bitrixId;
+                Log::channel('bitrix_disk')->error('Disk reconcile element failed', [
+                    'list_id' => $listId,
+                    'element_id' => $bitrixId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        if ($elementId === null) {
+            $localOnly = DiskSyncedFile::query()
+                ->where('portal_id', $portalId)
+                ->where('list_id', $listId)
+                ->where('is_deleted', false)
+                ->whereNotIn('element_bitrix_id', array_keys($seenElements) !== [] ? array_keys($seenElements) : [0])
+                ->distinct()
+                ->pluck('element_bitrix_id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+
+            $stats['local_only_elements'] = count($localOnly);
+            $stats['samples']['local_only_elements'] = array_slice($localOnly, 0, 20);
+        }
+
+        Log::channel('bitrix_disk')->info('Disk reconcile dry-run completed', [
+            'list_id' => $stats['list_id'],
+            'bitrix_elements' => $stats['bitrix_elements'],
+            'bitrix_files' => $stats['bitrix_files'],
+            'ok' => $stats['ok'],
+            'missing_row' => $stats['missing_row'],
+            'missing_file' => $stats['missing_file'],
+            'soft_deleted_present' => $stats['soft_deleted_present'],
+            'would_mark_deleted' => $stats['would_mark_deleted'],
+            'local_only_elements' => $stats['local_only_elements'],
+            'failed' => $stats['failed'],
+        ]);
+
+        return $stats;
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @param  array{
+     *     folder_field_id: ?string,
+     *     folder_code: ?string,
+     *     crm_field_id: ?string,
+     *     crm_code: ?string,
+     *     file_fields: array<string, array{field_id: string, code: string, name: string, slug: string}>
+     * }  $map
+     * @param  array<string, mixed>  $stats
+     * @return array{skipped: bool}
+     */
+    private function reconcileElement(int $listId, int $portalId, array $item, array $map, array &$stats): array
+    {
+        $elementId = (int) $item['ID'];
+        $elementName = trim((string) ($item['NAME'] ?? ''));
+
+        $crmRaw = $map['crm_field_id'] !== null
+            ? $this->fieldMap->propertyRaw($item, (string) $map['crm_field_id'], $map['crm_code'])
+            : null;
+        $crmId = $this->fieldMap->parseCrmId($crmRaw);
+        $entity = $this->crmFileResolver->resolveEntity($crmId, $elementName);
+        if ($entity === null) {
+            return ['skipped' => true];
+        }
+
+        /** @var array<string, true> $active */
+        $active = [];
+
+        foreach ($map['file_fields'] as $fileField) {
+            $raw = $this->fieldMap->propertyRaw($item, $fileField['field_id'], $fileField['code']);
+            $fileIds = $this->fieldMap->parseFileIds($raw);
+
+            foreach ($fileIds as $fileId) {
+                $key = $fileField['code'].':'.$fileId;
+                $active[$key] = true;
+                $stats['bitrix_files']++;
+
+                $existing = DiskSyncedFile::query()
+                    ->where('portal_id', $portalId)
+                    ->where('list_id', $listId)
+                    ->where('element_bitrix_id', $elementId)
+                    ->where('field_code', $fileField['code'])
+                    ->where('bitrix_file_id', $fileId)
+                    ->first();
+
+                $sample = [
+                    'element_bitrix_id' => $elementId,
+                    'field_code' => $fileField['code'],
+                    'bitrix_file_id' => $fileId,
+                    'local_id' => $existing?->id,
+                    'local_path' => $existing?->local_path,
+                ];
+
+                if ($existing === null) {
+                    $stats['missing_row']++;
+                    $this->pushSample($stats, 'missing_row', $sample);
+
+                    continue;
+                }
+
+                if ($existing->is_deleted) {
+                    $stats['soft_deleted_present']++;
+                    $this->pushSample($stats, 'soft_deleted_present', $sample);
+
+                    continue;
+                }
+
+                if ($existing->local_path === '' || ! Storage::disk('local')->exists($existing->local_path)) {
+                    $stats['missing_file']++;
+                    $this->pushSample($stats, 'missing_file', $sample);
+
+                    continue;
+                }
+
+                $stats['ok']++;
+            }
+        }
+
+        $localRows = DiskSyncedFile::query()
+            ->where('portal_id', $portalId)
+            ->where('list_id', $listId)
+            ->where('element_bitrix_id', $elementId)
+            ->where('is_deleted', false)
+            ->get(['id', 'field_code', 'bitrix_file_id', 'local_path']);
+
+        foreach ($localRows as $row) {
+            $key = $row->field_code.':'.$row->bitrix_file_id;
+            if (isset($active[$key])) {
+                continue;
+            }
+
+            $stats['would_mark_deleted']++;
+            $this->pushSample($stats, 'would_mark_deleted', [
+                'element_bitrix_id' => $elementId,
+                'field_code' => $row->field_code,
+                'bitrix_file_id' => (int) $row->bitrix_file_id,
+                'local_id' => $row->id,
+                'local_path' => $row->local_path,
+            ]);
+        }
+
+        return ['skipped' => false];
+    }
+
+    /**
+     * @param  array<string, mixed>  $stats
+     * @param  array<string, mixed>  $sample
+     */
+    private function pushSample(array &$stats, string $bucket, array $sample): void
+    {
+        if (count($stats['samples'][$bucket]) >= 20) {
+            return;
+        }
+
+        $stats['samples'][$bucket][] = $sample;
     }
 
     /**
@@ -193,6 +432,7 @@ class DiskSync
                 }
 
                 $existing = DiskSyncedFile::query()
+                    ->where('portal_id', Portal::idByCode('ae'))
                     ->where('list_id', $listId)
                     ->where('element_bitrix_id', $elementId)
                     ->where('field_code', $fileField['code'])
@@ -231,11 +471,13 @@ class DiskSync
                 try {
                     $payload = $this->crmFileResolver->download($crmFile['url']);
                 } catch (Throwable $e) {
-                    Log::channel('bitrix_disk')->error('CRM file download failed', [
+                    $message = $e->getMessage();
+                    $level = str_contains($message, 'HTTP 404') ? 'warning' : 'error';
+                    Log::channel('bitrix_disk')->{$level}('CRM file download failed', [
                         'list_id' => $listId,
                         'element_id' => $elementId,
                         'file_id' => $fileId,
-                        'error' => $e->getMessage(),
+                        'error' => $message,
                     ]);
 
                     continue;
@@ -268,6 +510,7 @@ class DiskSync
 
                 DiskSyncedFile::query()->updateOrCreate(
                     [
+                        'portal_id' => Portal::idByCode('ae'),
                         'list_id' => $listId,
                         'element_bitrix_id' => $elementId,
                         'field_code' => $fileField['code'],
@@ -305,6 +548,7 @@ class DiskSync
     private function markMissing(int $listId, int $elementId, array $active): int
     {
         $rows = DiskSyncedFile::query()
+            ->where('portal_id', Portal::idByCode('ae'))
             ->where('list_id', $listId)
             ->where('element_bitrix_id', $elementId)
             ->where('is_deleted', false)

@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\Building;
+use App\Models\Portal;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Str;
 
@@ -17,6 +18,7 @@ class BuildingFactory extends Factory
     {
         return [
             'id' => Str::uuid()->toString(),
+            'portal_id' => Portal::idByCode('ae'),
             'bitrix_id' => fake()->unique()->numberBetween(100000000, 999999999),
             'name' => fake()->words(3, true),
             'pool' => fake()->boolean(30),

@@ -91,16 +91,8 @@ class LandlordContractService
                 );
             }
 
-            $contactId = $item['contactId'] ?? null;
-            if (! $contactId) {
-                throw new InvalidArgumentException(BridgeSupport::trans('error.landlord_contact_empty', [], $projectName));
-            }
-            $contactRes = $bitrix->call('crm.contact.get', ['id' => $contactId]);
-            $contact = $contactRes['result'] ?? null;
-            if (! is_array($contact)) {
-                throw new RuntimeException(BridgeSupport::trans('error.landlord_contact_not_found', [], $projectName));
-            }
             $emailField = ProjectMapping::getLandlordField('email', $projectName);
+            $contact = BridgeSupport::resolveLinkedContact($bitrix, $item, $emailField, $projectName);
             $clientData = BridgeSupport::contactToClient($contact, $emailField, $projectName);
             $clientData = $this->enrichLandlordClientData($clientData, $item, $projectName);
             $clientExternalId = (string) $clientData['id'];

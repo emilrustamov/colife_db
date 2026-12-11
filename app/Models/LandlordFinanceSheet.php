@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 class LandlordFinanceSheet extends Model
 {
     protected $fillable = [
+        'portal_id',
         'spreadsheet_id',
         'sheet_name',
         'landlord_id',
@@ -35,6 +36,14 @@ class LandlordFinanceSheet extends Model
             'bitrix_ownership_id' => 'integer',
             'last_synced_at' => 'datetime',
         ];
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Relations\BelongsTo<Portal, $this>
+     */
+    public function portal(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 
     /**

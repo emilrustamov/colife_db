@@ -29,6 +29,7 @@ return [
         'apartment_not_found_generic' => 'Апартамент/юнит не найден в Alma. Сначала синхронизируйте объект',
         'contact_not_linked' => 'Контакт не привязан к контракту (contactId пустой)',
         'landlord_contact_empty' => 'Контакт собственника не привязан к СОБА',
+        'landlord_contact_email_missing' => 'Среди контактов СОБА нет ни одного с email',
         'unit_not_linked' => 'Юнит не привязан к контракту',
         'apartment_not_linked_landlord' => 'Апартамент не привязан к СОБА',
         'field_required' => 'Не заполнено обязательное поле: :field',

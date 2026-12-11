@@ -106,14 +106,16 @@ class ApartmentProfile extends SpaProfile
     {
         return [
             'stages' => $this->stageMap(),
-            'contacts' => $this->idMap('contacts'),
+            'contacts' => $this->idMap('contacts', true),
             'buildings' => $this->buildingMap(),
             'typeIds' => DB::table('apartment_types')
+                ->where('portal_id', $this->portalId())
                 ->whereNotNull('bitrix_enum_id')
                 ->pluck('id', 'bitrix_enum_id')
                 ->mapWithKeys(static fn ($id, $enumId): array => [(int) $enumId => (int) $id])
                 ->all(),
             'metroIds' => DB::table('metro_stations')
+                ->where('portal_id', $this->portalId())
                 ->pluck('id', 'bitrix_id')
                 ->mapWithKeys(static fn ($id, $bitrixId): array => [(int) $bitrixId => (int) $id])
                 ->all(),
@@ -203,6 +205,7 @@ class ApartmentProfile extends SpaProfile
     private function buildingMap(): array
     {
         return DB::table('buildings')
+            ->where('portal_id', $this->portalId())
             ->get(['id', 'name'])
             ->mapWithKeys(function (object $row): array {
                 $name = $this->textKey((string) $row->name);
@@ -221,7 +224,7 @@ class ApartmentProfile extends SpaProfile
     private function districtFields(mixed $raw): array
     {
         return [
-            'district_id' => District::resolveFromBitrix($raw)?->id,
+            'district_id' => District::resolveFromBitrix($raw, $this->portalId())?->id,
         ];
     }
 

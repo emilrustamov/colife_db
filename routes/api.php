@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\AlmaBridge\TerminationController as AlmaBridgeTermi
 use App\Http\Controllers\Api\AlmaBridge\UnitController as AlmaBridgeUnitController;
 use App\Http\Controllers\Api\AlmaBridge\WebhookController as AlmaBridgeWebhookController;
 use App\Http\Controllers\Api\DiskApi;
+use App\Http\Controllers\Api\LandlordFinanceCollectController;
 use App\Http\Controllers\Api\TerminateBpApi;
 use App\Http\Controllers\Api\CleaningInstallController;
 use App\Http\Controllers\Api\CleaningFormController;
@@ -44,6 +45,7 @@ Route::middleware(['api.key:alma_bridge'])->group(function (): void {
     Route::post('/alma-bridge/landlord-contracts/upsert', [AlmaBridgeLandlordContractController::class, 'upsert']);
     Route::post('/alma-bridge/blocking/apply', [AlmaBridgeBlockingController::class, 'apply']);
     Route::post('/alma-bridge/termination/apply', [AlmaBridgeTerminationController::class, 'apply']);
+    Route::post('/landlord-finance/collect', LandlordFinanceCollectController::class);
 });
 
 Route::middleware(['throttle:60,1'])->group(function (): void {

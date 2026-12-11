@@ -15,6 +15,7 @@ class BitrixUnitsSnapshot extends Model
      * @var list<string>
      */
     protected $fillable = [
+        'portal_id',
         'unit_id',
         'apart_id',
         'is_booked',
@@ -41,5 +42,13 @@ class BitrixUnitsSnapshot extends Model
             'check_in_date' => 'datetime',
             'synced_at' => 'datetime',
         ];
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Relations\BelongsTo<Portal, $this>
+     */
+    public function portal(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 }

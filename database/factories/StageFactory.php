@@ -2,6 +2,7 @@
 
 namespace Database\Factories;
 
+use App\Models\Portal;
 use App\Models\Stage;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
@@ -18,6 +19,7 @@ class StageFactory extends Factory
         $isFail = !$isSuccess && fake()->boolean(25);
 
         return [
+            'portal_id' => Portal::idByCode('ae'),
             'entity_type' => 'unit',
             'pipeline_id' => null,
             'bitrix_stage_id' => fake()->unique()->lexify('STG????????'),

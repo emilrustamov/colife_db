@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Portal;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -15,8 +16,10 @@ class BitrixStages
         int $entityTypeId,
         string $entityType,
         string $defaultPipelineName,
-        Carbon $now
+        Carbon $now,
+        ?int $portalId = null
     ): int {
+        $portalId = $portalId ?? Portal::idByCode('ae');
         $categoriesResponse = $bitrixRestClient->postJson('crm.category.list.json', [
             'entityTypeId' => $entityTypeId,
         ]);
@@ -43,6 +46,7 @@ class BitrixStages
 
             DB::table('pipelines')->upsert([
                 [
+                    'portal_id' => $portalId,
                     'entity_type' => $entityType,
                     'bitrix_id' => $categoryId,
                     'name' => $pipelineName,
@@ -54,9 +58,12 @@ class BitrixStages
                     'created_at' => $now,
                     'updated_at' => $now,
                 ],
-            ], ['bitrix_id'], ['entity_type', 'name', 'sort', 'last_synced_at', 'is_deleted', 'updated_at']);
+            ], ['portal_id', 'bitrix_id'], ['entity_type', 'name', 'sort', 'last_synced_at', 'is_deleted', 'updated_at']);
 
-            $pipelineId = (int) DB::table('pipelines')->where('bitrix_id', $categoryId)->value('id');
+            $pipelineId = (int) DB::table('pipelines')
+                ->where('portal_id', $portalId)
+                ->where('bitrix_id', $categoryId)
+                ->value('id');
             if ($pipelineId <= 0) {
                 continue;
             }
@@ -88,6 +95,7 @@ class BitrixStages
                 }
 
                 $rows[] = [
+                    'portal_id' => $portalId,
                     'entity_type' => $entityType,
                     'pipeline_id' => $pipelineId,
                     'bitrix_stage_id' => $bitrixStageId,
@@ -107,7 +115,7 @@ class BitrixStages
             if ($rows !== []) {
                 DB::table('stages')->upsert(
                     $rows,
-                    ['bitrix_stage_id'],
+                    ['portal_id', 'bitrix_stage_id'],
                     ['entity_type', 'pipeline_id', 'name', 'sort', 'is_success', 'is_fail', 'is_deleted', 'last_synced_at', 'updated_at']
                 );
                 $synced += count($rows);

@@ -19,7 +19,7 @@
 **Только опросом `telegram:health` (каждые 15 мин)** — нет события «сломалось», пока сами не проверим:
 
 - OAuth backup: токен уже мёртв, но портал никто не дергал
-- Disk sync: `ERROR` в логах `bitrix_disk` за N часов (если sync не кинул exception)
+- Disk sync: infrastructure `ERROR` в `bitrix_disk` / `failed>0` в completed (не считаются per-file HTTP 404 / missing CRM file id)
 - Паузы: overdue/stuck в очереди `bp-pauses` / свежие `failed_jobs`
 - Storage: права на `storage/logs` / framework
 - Cache: в production запрещён `CACHE_STORE=file` (ломает `Cache::lock`); Redis cache ping/lock

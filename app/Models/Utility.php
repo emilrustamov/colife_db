@@ -18,6 +18,7 @@ class Utility extends Model
      */
     protected $fillable = [
         'id',
+        'portal_id',
         'bitrix_id',
         'name',
         'utility_type_id',
@@ -51,6 +52,14 @@ class Utility extends Model
             'bitrix_updated_at' => 'datetime',
             'last_synced_at' => 'datetime',
         ];
+    }
+
+    /**
+     * @return BelongsTo<Portal, $this>
+     */
+    public function portal(): BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 
     /**

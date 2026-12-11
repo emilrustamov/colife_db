@@ -55,7 +55,8 @@ class SyncSpaCommand extends Command
                     $config['entity_type_id'],
                     $config['stage_key'],
                     $config['stage_label'],
-                    $now
+                    $now,
+                    $config['portal_id']
                 );
                 $this->info(sprintf('%s stages synced: %d', $config['stage_label'], $syncedStages));
             }

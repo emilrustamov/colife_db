@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\BitrixUnitsSnapshot;
+use App\Models\Portal;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 class BitrixUnitsSnapshotFactory extends Factory
@@ -17,6 +18,7 @@ class BitrixUnitsSnapshotFactory extends Factory
         $checkInDate = fake()->boolean(60) ? fake()->dateTimeBetween('-60 days', 'now') : null;
 
         return [
+            'portal_id' => Portal::idByCode('ae'),
             'unit_id' => null,
             'apart_id' => null,
             'is_booked' => fake()->boolean(70),

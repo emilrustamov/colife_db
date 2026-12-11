@@ -49,10 +49,6 @@ return new class extends Migration
             return true;
         }
 
-        if (Schema::getConnection()->getDriverName() !== 'mysql') {
-            return false;
-        }
-
         $rows = DB::select(
             'SHOW INDEX FROM activity_logs WHERE Key_name = ?',
             [$index]

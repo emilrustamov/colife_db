@@ -16,6 +16,7 @@ class Stage extends Model
      * @var list<string>
      */
     protected $fillable = [
+        'portal_id',
         'entity_type',
         'pipeline_id',
         'bitrix_stage_id',
@@ -42,6 +43,14 @@ class Stage extends Model
             'bitrix_updated_at' => 'datetime',
             'last_synced_at' => 'datetime',
         ];
+    }
+
+    /**
+     * @return BelongsTo<Portal, $this>
+     */
+    public function portal(): BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 
     /**

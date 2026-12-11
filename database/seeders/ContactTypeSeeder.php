@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\Portal;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +15,7 @@ class ContactTypeSeeder extends Seeder
     public function run(): void
     {
         $now = Carbon::now();
+        $portalId = Portal::idByCode('ae');
 
         $items = [
             ['code' => 'not_selected', 'name' => 'Не выбран', 'sort' => 100],
@@ -34,7 +36,10 @@ class ContactTypeSeeder extends Seeder
 
         foreach ($items as $item) {
             DB::table('contact_types')->updateOrInsert(
-                ['code' => $item['code']],
+                [
+                    'portal_id' => $portalId,
+                    'code' => $item['code'],
+                ],
                 [
                     'name' => $item['name'],
                     'sort' => $item['sort'],

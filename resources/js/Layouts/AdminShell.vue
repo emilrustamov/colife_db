@@ -24,9 +24,13 @@ const {
     hiddenKeys,
     settingsOpen,
     contactsExpanded,
+    nestedExpanded,
     visibleTopLevelMenu,
     visibleContactsChildren,
     isContactsChildSelected,
+    visibleChildrenOf,
+    isNestedExpanded,
+    isNestedChildSelected,
     setSettingsOpen,
     onSetItemVisible,
     selectDirectory,
@@ -45,6 +49,10 @@ const {
                 :visible-contacts-children="visibleContactsChildren"
                 :contacts-expanded="contactsExpanded"
                 :is-contacts-child-selected="isContactsChildSelected"
+                :nested-expanded="nestedExpanded"
+                :visible-children-of="visibleChildrenOf"
+                :is-nested-expanded="isNestedExpanded"
+                :is-nested-child-selected="isNestedChildSelected"
                 :selected-key="selectedKey"
                 :hidden-keys="hiddenKeys"
                 :settings-open="settingsOpen"
@@ -61,8 +69,8 @@ const {
                 :toggle-theme="toggleTheme"
                 :logout="logout"
             />
-            <div class="ui-page ui-scroll min-h-0 overflow-y-auto lg:!h-full">
-                <div class="ui-enter space-y-4">
+            <div class="ui-page ui-scroll flex h-full min-h-0 flex-col overflow-y-auto lg:!h-full">
+                <div class="flex min-h-0 flex-1 flex-col">
                     <slot />
                 </div>
             </div>

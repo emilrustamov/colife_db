@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\BitrixUnitsSnapshot;
+use App\Models\Portal;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -67,7 +68,7 @@ class UnitsSnapshotSync
             if ($rows !== []) {
                 BitrixUnitsSnapshot::upsert(
                     $rows,
-                    ['unit_id'],
+                    ['portal_id', 'unit_id'],
                     [
                         'apart_id',
                         'is_booked',
@@ -126,6 +127,7 @@ class UnitsSnapshotSync
         );
 
         return [
+            'portal_id' => Portal::idByCode('ae'),
             'unit_id' => (int) $item['id'],
             'apart_id' => $this->normalizeApartId($apartIds),
             'is_booked' => $isBooked,

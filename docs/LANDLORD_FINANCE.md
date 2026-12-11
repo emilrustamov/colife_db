@@ -4,7 +4,14 @@
 
 Замена Google Apps Script на серверный collector.
 
-Google Sheets / Drive / Apps Script — только **чтение**. Пустые месяцы (без доходов/расходов) тоже отправляются в Alma при collect — иначе текущий месяц не появляется.
+Google Sheets / Drive — **чтение** для серверного collect. Пустые месяцы (без доходов/расходов) тоже отправляются в Alma при collect — иначе текущий месяц не появляется.
+
+Bound Apps Script — только **ручной** fallback из документа (меню `Colife Finance` → `Push 2026 to Alma (manual)`).
+Скрипт листа тонкий: зовёт `POST /api/landlord-finance/collect` (наш `CollectLandlordFinance`), Alma/`MC_API_KEY` в Sheets **не хранится**.
+Общий ключ для ручного вызова — `COLIFE_API_KEY` в одной Apps Script library `ColifeLandlordFinance` (`storage/app/google/landlord_finance_apps_script_lib.js`, meta: `landlord_finance_apps_script_meta.json`).
+`run()` автотриггеры не пушит. Основной schedule — `landlord-finance:collect`.
+Деплой library + обновление: `php storage/app/google/deploy_landlord_finance_apps_script.php`.  
+Перепись известных старых scripts без Alma-секретов: `php storage/app/google/scrub_landlord_finance_apps_scripts.php`.
 
 ## Реестр vs отправка в Alma
 

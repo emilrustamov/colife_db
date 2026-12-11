@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { MENU_GROUPS, MENU_TONE_CLASSES, orderMenuItems } from '../menuGroups';
+import { MENU_GROUPS, MENU_TONE_CLASSES, NESTED_MENU_CHILDREN, orderMenuItems } from '../menuGroups';
 
 const SIDEBAR_SCROLL_KEY = 'colife.sidebar.navScrollTop';
 let sidebarScrollTop = 0;
@@ -21,6 +21,7 @@ const props = defineProps({
     visibleContactsChildren: { type: Array, default: () => [] },
     contactsExpanded: { type: Boolean, default: false },
     isContactsChildSelected: { type: Boolean, default: false },
+    nestedExpanded: { type: Object, default: () => ({}) },
     selectedKey: { type: String, default: null },
     hiddenKeys: { type: Array, default: () => [] },
     settingsOpen: { type: Boolean, default: false },
@@ -36,9 +37,12 @@ const props = defineProps({
     toggleLocale: { type: Function, required: true },
     toggleTheme: { type: Function, required: true },
     logout: { type: Function, required: true },
+    visibleChildrenOf: { type: Function, default: null },
+    isNestedExpanded: { type: Function, default: null },
+    isNestedChildSelected: { type: Function, default: null },
 });
 
-const contactChildrenKeys = ['contact-phones', 'contact-emails'];
+const nestedChildKeys = Object.values(NESTED_MENU_CHILDREN).flat();
 
 /**
  * @param {{ key: string, title?: string }} a
@@ -80,7 +84,7 @@ const groupedNav = computed(() => {
         const items = [];
 
         for (const key of group.keys) {
-            if (contactChildrenKeys.includes(key)) {
+            if (nestedChildKeys.includes(key)) {
                 continue;
             }
 
@@ -151,10 +155,6 @@ const groupedSettings = computed(() => {
     return groups;
 });
 
-const sortedContactsChildren = computed(() =>
-    orderMenuItems([...props.visibleContactsChildren], contactChildrenKeys),
-);
-
 /**
  * @param {string} key
  * @returns {boolean}
@@ -162,11 +162,61 @@ const sortedContactsChildren = computed(() =>
 const isActive = (key) => props.selectedKey === key;
 
 /**
+ * @param {string} parentKey
+ * @returns {Array<{ key: string, title?: string, icon?: string }>}
+ */
+const childrenFor = (parentKey) => {
+    if (typeof props.visibleChildrenOf === 'function') {
+        return props.visibleChildrenOf(parentKey);
+    }
+    if (parentKey === 'contacts') {
+        return props.visibleContactsChildren;
+    }
+    return [];
+};
+
+/**
+ * @param {string} parentKey
+ * @returns {boolean}
+ */
+const childSelected = (parentKey) => {
+    if (typeof props.isNestedChildSelected === 'function') {
+        return props.isNestedChildSelected(parentKey);
+    }
+    if (parentKey === 'contacts') {
+        return props.isContactsChildSelected;
+    }
+    return false;
+};
+
+/**
+ * @param {string} parentKey
+ * @returns {boolean}
+ */
+const parentExpanded = (parentKey) => {
+    if (typeof props.isNestedExpanded === 'function') {
+        return props.isNestedExpanded(parentKey);
+    }
+    if (parentKey === 'contacts') {
+        return props.contactsExpanded;
+    }
+    return Boolean(props.nestedExpanded?.[parentKey]);
+};
+
+/**
  * @param {{ key: string }} item
  * @returns {boolean}
  */
-const isContactsBranchActive = (item) =>
-    item.key === 'contacts' && (isActive('contacts') || props.isContactsChildSelected);
+const isNestedBranchActive = (item) =>
+    Boolean(NESTED_MENU_CHILDREN[item.key])
+    && (isActive(item.key) || childSelected(item.key));
+
+/**
+ * @param {string} parentKey
+ * @returns {Array<{ key: string }>}
+ */
+const sortedChildren = (parentKey) =>
+    orderMenuItems([...childrenFor(parentKey)], NESTED_MENU_CHILDREN[parentKey] || []);
 
 const navRef = ref(null);
 
@@ -296,7 +346,10 @@ watch(
             </p>
             <div v-else class="space-y-4">
                 <section v-for="group in groupedNav" :key="group.id">
-                    <p class="ui-nav-group-label">
+                    <p
+                        v-if="!(group.id === 'olBot' && group.items.length === 1 && group.items[0]?.key === 'ol-bot')"
+                        class="ui-nav-group-label"
+                    >
                         {{ t(messages, group.labelKey) }}
                     </p>
                     <div class="space-y-0.5">
@@ -304,8 +357,8 @@ watch(
                             <button
                                 type="button"
                                 class="ui-nav-item"
-                                :class="(isActive(item.key) || isContactsBranchActive(item)) ? ['ui-nav-item-active', toneClasses(item.key).active] : ''"
-                                @click="selectDirectory(item.key, item.key === 'contacts')"
+                                :class="(isActive(item.key) || isNestedBranchActive(item)) ? ['ui-nav-item-active', toneClasses(item.key).active] : ''"
+                                @click="selectDirectory(item.key, Boolean(NESTED_MENU_CHILDREN[item.key]))"
                             >
                                 <span
                                     class="ui-nav-icon"
@@ -313,18 +366,18 @@ watch(
                                 >{{ item.icon || '•' }}</span>
                                 <span class="min-w-0 flex-1 truncate">{{ translateMenuTitle(item.key, item.title) }}</span>
                                 <span
-                                    v-if="item.key === 'contacts' && sortedContactsChildren.length > 0"
+                                    v-if="NESTED_MENU_CHILDREN[item.key] && sortedChildren(item.key).length > 0"
                                     class="text-[10px] font-semibold text-ink-muted"
                                     aria-hidden="true"
-                                >{{ contactsExpanded || isContactsChildSelected ? '▾' : '▸' }}</span>
+                                >{{ parentExpanded(item.key) || childSelected(item.key) ? '▾' : '▸' }}</span>
                             </button>
 
                             <div
-                                v-if="item.key === 'contacts' && (contactsExpanded || isContactsChildSelected) && sortedContactsChildren.length > 0"
+                                v-if="NESTED_MENU_CHILDREN[item.key] && (parentExpanded(item.key) || childSelected(item.key)) && sortedChildren(item.key).length > 0"
                                 class="relative ml-5 mt-0.5 space-y-0.5 border-l border-line pl-2.5"
                             >
                                 <button
-                                    v-for="child in sortedContactsChildren"
+                                    v-for="child in sortedChildren(item.key)"
                                     :key="child.key"
                                     type="button"
                                     class="ui-nav-item !py-1.5"

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Support\Prices\ContractTypeMapper;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ContractType extends Model
 {
@@ -19,6 +20,7 @@ class ContractType extends Model
      * @var list<string>
      */
     protected $fillable = [
+        'portal_id',
         'bitrix_enum_id',
         'name',
         'bucket',
@@ -36,5 +38,13 @@ class ContractType extends Model
             'sort' => 'integer',
             'is_active' => 'boolean',
         ];
+    }
+
+    /**
+     * @return BelongsTo<Portal, $this>
+     */
+    public function portal(): BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 }

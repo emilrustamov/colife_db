@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\Contact;
+use App\Models\Portal;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Str;
 
@@ -19,6 +20,7 @@ class ContactFactory extends Factory
 
         return [
             'id' => Str::uuid()->toString(),
+            'portal_id' => Portal::idByCode('ae'),
             'bitrix_id' => fake()->unique()->numberBetween(100000000, 999999999),
             'first_name' => fake()->firstName(),
             'last_name' => fake()->lastName(),

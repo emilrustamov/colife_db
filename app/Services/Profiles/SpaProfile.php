@@ -296,6 +296,7 @@ abstract class SpaProfile implements EntityProfile
     protected function stageMap(): array
     {
         return DB::table('stages')
+            ->where('portal_id', $this->portalId())
             ->where('entity_type', $this->stageEntity())
             ->pluck('id', 'bitrix_stage_id')
             ->mapWithKeys(static fn ($id, $bitrixStageId): array => [(string) $bitrixStageId => (int) $id])

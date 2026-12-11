@@ -3,6 +3,7 @@
 namespace App\Services\Profiles;
 
 use App\Models\Contact;
+use App\Models\Portal;
 use App\Services\BitrixRest;
 use App\Services\Contracts\EntityProfile;
 use App\Support\BitrixDiff;
@@ -128,8 +129,10 @@ class ContactProfile implements EntityProfile
 
         $existing = collect();
         $knownIds = [];
+        $portalId = $this->portalId();
         if ($incomingIds !== []) {
             $existing = Contact::query()
+                ->where('portal_id', $portalId)
                 ->whereIn('bitrix_id', $incomingIds)
                 ->get([
                     'id',
@@ -231,6 +234,7 @@ class ContactProfile implements EntityProfile
     public function markDeleted(int $bitrixId): int
     {
         return Contact::query()
+            ->where('portal_id', $this->portalId())
             ->where('bitrix_id', $bitrixId)
             ->update([
                 'is_deleted' => true,
@@ -274,11 +278,12 @@ class ContactProfile implements EntityProfile
             DB::transaction(function () use ($batch): void {
                 Contact::query()->upsert(
                     $batch['records'],
-                    ['bitrix_id'],
+                    ['portal_id', 'bitrix_id'],
                     self::UPSERT_COLS
                 );
 
                 $localIds = Contact::query()
+                    ->where('portal_id', $this->portalId())
                     ->whereIn('bitrix_id', $batch['batchIds'])
                     ->pluck('id', 'bitrix_id');
 
@@ -386,12 +391,20 @@ class ContactProfile implements EntityProfile
     }
 
     /**
+     * Current sync portal (AE until HK Bitrix contact sync exists).
+     */
+    private function portalId(): int
+    {
+        return Portal::idByCode('ae');
+    }
+
+    /**
      * @return array<string, int>
      */
     private function typeMap(): array
     {
         $map = [];
-        foreach (DB::table('contact_types')->get(['id', 'code']) as $row) {
+        foreach (DB::table('contact_types')->where('portal_id', $this->portalId())->get(['id', 'code']) as $row) {
             $map[$this->normalizeTypeKey($row->code)] = (int) $row->id;
         }
 
@@ -416,6 +429,7 @@ class ContactProfile implements EntityProfile
 
         return [
             'id' => (string) Str::uuid(),
+            'portal_id' => $this->portalId(),
             'bitrix_id' => $bitrixId,
             'first_name' => BitrixValue::str($item['NAME'] ?? null),
             'last_name' => BitrixValue::str($item['LAST_NAME'] ?? null),

@@ -84,7 +84,7 @@ const rowClass = (row) => {
             {{ t(messages, 'menuEmpty') }}
         </div>
         <template v-else>
-            <div class="ui-enter shrink-0 space-y-3 pb-3">
+            <div class="shrink-0 space-y-3 pb-3">
                 <div class="flex min-w-0 flex-wrap items-start justify-between gap-3">
                     <div class="min-w-0">
                         <h1 class="ui-section-title truncate">

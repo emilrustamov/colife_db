@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Jobs\CollectLandlordFinance;
 use App\Models\LandlordFinanceSheet;
+use App\Models\Portal;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
@@ -309,6 +310,7 @@ class LandlordFinanceReportImporter
 
         $entry = LandlordFinanceSheet::query()->updateOrCreate(
             [
+                'portal_id' => Portal::idByCode('ae'),
                 'spreadsheet_id' => $spreadsheetId,
                 'sheet_name' => $sheetName,
             ],

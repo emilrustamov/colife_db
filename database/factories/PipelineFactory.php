@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\Pipeline;
+use App\Models\Portal;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 class PipelineFactory extends Factory
@@ -15,6 +16,7 @@ class PipelineFactory extends Factory
     public function definition(): array
     {
         return [
+            'portal_id' => Portal::idByCode('ae'),
             'entity_type' => 'unit',
             'bitrix_id' => fake()->unique()->numberBetween(100000000, 999999999),
             'name' => fake()->words(3, true),

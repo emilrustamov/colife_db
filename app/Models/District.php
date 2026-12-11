@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Support\DistrictNormalizer;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class District extends Model
@@ -14,6 +15,7 @@ class District extends Model
      * @var list<string>
      */
     protected $fillable = [
+        'portal_id',
         'name',
         'sort',
         'is_deleted',
@@ -31,9 +33,9 @@ class District extends Model
     }
 
     /**
-     * Normalize Bitrix district value and upsert directory row.
+     * Normalize Bitrix district value and upsert directory row for the portal.
      */
-    public static function resolveFromBitrix(mixed $raw): ?self
+    public static function resolveFromBitrix(mixed $raw, int $portalId): ?self
     {
         $name = DistrictNormalizer::normalize($raw);
         if ($name === null) {
@@ -41,9 +43,20 @@ class District extends Model
         }
 
         return static::query()->firstOrCreate(
-            ['name' => $name],
+            [
+                'portal_id' => $portalId,
+                'name' => $name,
+            ],
             ['sort' => 500, 'is_deleted' => false]
         );
+    }
+
+    /**
+     * @return BelongsTo<Portal, $this>
+     */
+    public function portal(): BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 
     /**

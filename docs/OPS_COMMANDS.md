@@ -17,7 +17,7 @@ Redis UI: `/redis-ui/` (Redis Commander, basic auth; процесс `redis-comma
 | `bitrix:cleanup-old-rent-folders` | Удаление устаревших rent-папок на диске |
 | `bitrix:ensure-repair-folders` | Создание repair-папок апартаментов |
 | `bitrix:sync-repair-disk` | Точечная синхронизация repair disk |
-| `bitrix:sync-disk` | Полный pull диска (обычно event-driven через `/api/disk/*`) |
+| `bitrix:sync-disk` | Полный pull диска (обычно event-driven через `/api/disk/*`); `--dry-run` — сверка Bitrix ↔ local без записи |
 | `telegram:setup` | Разовая настройка webhook бота |
 | `alma-bridge:upsert` | Ручной upsert сущности Bridge |
 | `bitrix:sync-spa {entity}` | Общий SPA-sync (`apartments`, `units`, `apartment-ownerships`, `unit-stays`); старые `bitrix:sync-*` — aliases |
@@ -31,7 +31,7 @@ Cutover выполнен: nginx/`prices:calculate` на colife_db, `/var/www/pri
 
 - Core tables (`apartments`, `units`, `contacts`, …): local UUID `id` + `bitrix_id`.
 - Snapshots / balances: raw Bitrix ids (`bitrix_units_snapshot.apart_id`, `client_balances.apartment_bitrix_id`). Не джойнить к `apartments.id`.
-- Reference directories `buildings`, `metro_stations`, `apartment_types`: **static/manual** (нет scheduled sync writer); правятся через Directory / seed.
+- Reference directories `buildings`, `metro_stations`, `apartment_types` (+ contacts/pipelines/stages/utilities/disk/landlord sheets): tenant-колонка `portal_id` (бэкфилл AE); **static/manual** для buildings/metro/types (нет scheduled sync writer); правятся через Directory / seed.
 
 ## SPA_PROFILE_ITEM_FAILED
 

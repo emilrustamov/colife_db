@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Apartment;
+use App\Models\Portal;
 use App\Models\Utility;
 use App\Support\BitrixSoftDelete;
 use App\Support\BitrixValue;
@@ -48,7 +49,9 @@ class UtilitiesSync
         $items = $this->fetchAllElements($iblockId);
         $fieldMap = $this->expandUtilitiesEnumMap($fieldMap, $items);
 
+        $portalId = Portal::idByCode('ae');
         $apartments = Apartment::query()
+            ->where('portal_id', $portalId)
             ->pluck('id', 'bitrix_id')
             ->mapWithKeys(static fn ($id, $bitrixId): array => [(int) $bitrixId => (string) $id])
             ->all();
@@ -68,6 +71,7 @@ class UtilitiesSync
         }
 
         $existingIds = Utility::query()
+            ->where('portal_id', $portalId)
             ->whereIn('bitrix_id', $bitrixIds)
             ->pluck('id', 'bitrix_id')
             ->mapWithKeys(static fn ($id, $bitrixId): array => [(int) $bitrixId => (string) $id])
@@ -77,7 +81,7 @@ class UtilitiesSync
             $total++;
 
             try {
-                $rows[] = $this->normalizeItem($item, $fieldMap, $existingIds, $apartments, $now);
+                $rows[] = $this->normalizeItem($item, $fieldMap, $existingIds, $apartments, $now, $portalId);
                 $successful++;
             } catch (Throwable $e) {
                 $failedIds[] = $item['ID'] ?? 'unknown';
@@ -92,7 +96,7 @@ class UtilitiesSync
         foreach (array_chunk($rows, 500) as $chunk) {
             Utility::query()->upsert(
                 $chunk,
-                ['bitrix_id'],
+                ['portal_id', 'bitrix_id'],
                 [
                     'name',
                     'utility_type_id',
@@ -122,7 +126,8 @@ class UtilitiesSync
             $markedDeleted = BitrixSoftDelete::markMissing(
                 Utility::class,
                 $bitrixIds,
-                $now
+                $now,
+                $portalId
             );
         }
 
@@ -285,7 +290,8 @@ class UtilitiesSync
         array $fieldMap,
         array $existingIds,
         array $apartments,
-        Carbon $now
+        Carbon $now,
+        int $portalId
     ): array {
         $bitrixId = (int) ($item['ID'] ?? 0);
         if ($bitrixId <= 0) {
@@ -303,6 +309,7 @@ class UtilitiesSync
 
         return [
             'id' => $existingIds[$bitrixId] ?? (string) Str::uuid(),
+            'portal_id' => $portalId,
             'bitrix_id' => $bitrixId,
             'name' => BitrixValue::str($item['NAME'] ?? null),
             'utility_type_id' => $utilityTypeId,

@@ -47,7 +47,7 @@ class DiskSyncHealth
                     continue;
                 }
 
-                if (str_contains($line, '.ERROR:')) {
+                if (str_contains($line, '.ERROR:') && $this->isInfrastructureError($line)) {
                     $hasIssue = true;
                     break;
                 }
@@ -91,6 +91,22 @@ class DiskSyncHealth
         $this->alerts->notifyOnce('disk_sync_errors', $message);
 
         return [$message];
+    }
+
+    /**
+     * Per-file Bitrix 404 / missing CRM refs are data gaps, not sync outage.
+     */
+    private function isInfrastructureError(string $line): bool
+    {
+        if (str_contains($line, 'CRM file download failed')) {
+            return false;
+        }
+
+        if (str_contains($line, 'CRM file id missing in entity')) {
+            return false;
+        }
+
+        return true;
     }
 
     private function lastSyncedAt(): ?Carbon

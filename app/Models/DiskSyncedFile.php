@@ -12,6 +12,7 @@ class DiskSyncedFile extends Model
      * @var list<string>
      */
     protected $fillable = [
+        'portal_id',
         'list_id',
         'element_bitrix_id',
         'folder_bitrix_id',
@@ -40,5 +41,13 @@ class DiskSyncedFile extends Model
             'is_deleted' => 'boolean',
             'last_synced_at' => 'datetime',
         ];
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Relations\BelongsTo<Portal, $this>
+     */
+    public function portal(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(Portal::class);
     }
 }

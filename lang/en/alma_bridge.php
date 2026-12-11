@@ -29,6 +29,7 @@ return [
         'apartment_not_found_generic' => 'Apartment/unit not found in Alma. Sync the object first',
         'contact_not_linked' => 'Contact is not linked to the contract (contactId is empty)',
         'landlord_contact_empty' => 'Landlord contact is not linked to the contract',
+        'landlord_contact_email_missing' => 'None of the landlord contract contacts have an email',
         'unit_not_linked' => 'Unit is not linked to the contract',
         'apartment_not_linked_landlord' => 'Apartment is not linked to the landlord contract',
         'field_required' => 'Required field is missing: :field',

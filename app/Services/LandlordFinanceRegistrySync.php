@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\LandlordFinanceSheet;
+use App\Models\Portal;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Throwable;
@@ -212,6 +213,7 @@ class LandlordFinanceRegistrySync
 
         $entry = LandlordFinanceSheet::query()->updateOrCreate(
             [
+                'portal_id' => Portal::idByCode('ae'),
                 'spreadsheet_id' => $spreadsheetId,
                 'sheet_name' => $targetTitle,
             ],

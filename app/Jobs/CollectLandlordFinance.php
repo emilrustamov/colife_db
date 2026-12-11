@@ -26,10 +26,13 @@ class CollectLandlordFinance
         private readonly ?array $years = null,
         private readonly bool $dryRun = false,
         private readonly bool $notifyOnFailure = true,
+        private readonly ?string $spreadsheetId = null,
     ) {}
 
     /**
      * Read Google Sheets landlord reports and push month batches to Alma.
+     *
+     * @return array{ok: int, failed: int, processed_items: int, skipped_items: int, entries: int, dry_run: bool}
      */
     public function handle(
         GoogleSheetsApi $sheetsApi,
@@ -37,26 +40,38 @@ class CollectLandlordFinance
         AlmaApi $almaApi,
         LandlordFinanceIdResolver $idResolver,
         CollectFailureAlert $collectFailureAlert,
-    ): void {
+    ): array {
         $logger = Log::channel('landlord_finance');
         $credentialsPath = trim((string) config('services.landlord_finance.credentials_path'));
+        $empty = [
+            'ok' => 0,
+            'failed' => 0,
+            'processed_items' => 0,
+            'skipped_items' => 0,
+            'entries' => 0,
+            'dry_run' => $this->dryRun,
+        ];
 
         if ($credentialsPath === '' || ! is_file($credentialsPath)) {
             $logger->warning('Landlord finance collect skipped: Google credentials are not configured.');
 
-            return;
+            return $empty;
         }
 
         $query = LandlordFinanceSheet::query()->active()->orderBy('id');
         if ($this->registryId !== null) {
             $query->whereKey($this->registryId);
         }
+        $spreadsheetId = trim((string) ($this->spreadsheetId ?? ''));
+        if ($spreadsheetId !== '') {
+            $query->where('spreadsheet_id', $spreadsheetId);
+        }
 
         $entries = $query->get();
         if ($entries->isEmpty()) {
             $logger->info('Landlord finance collect skipped: registry is empty.');
 
-            return;
+            return $empty;
         }
 
         $expanded = collect();
@@ -71,10 +86,16 @@ class CollectLandlordFinance
         if ($expanded->isEmpty()) {
             $logger->info('Landlord finance collect skipped: no sync targets.');
 
-            return;
+            return $empty;
         }
 
-        $rowsConfig = (array) config('services.landlord_finance.rows');
+        $rowsConfig = array_values(array_filter(
+            (array) config('services.landlord_finance.rows'),
+            static fn ($v) => is_numeric($v)
+        ));
+        if ($rowsConfig === []) {
+            throw new RuntimeException('services.landlord_finance.rows is empty.');
+        }
         $startRow = (int) min($rowsConfig);
         $endRow = (int) max($rowsConfig);
         $delayMs = max(0, (int) config('services.landlord_finance.request_delay_ms', 200));
@@ -85,6 +106,7 @@ class CollectLandlordFinance
         $skippedItems = 0;
         /** @var list<LandlordFinanceSheet> $quotaRetry */
         $quotaRetry = [];
+        $summary = $empty;
 
         try {
             foreach ($expanded as $entry) {
@@ -161,14 +183,23 @@ class CollectLandlordFinance
                 $quotaRetry = $stillQuota;
             }
 
-            $logger->info('Landlord finance collect finished', [
-                'entries' => $expanded->count(),
+            $summary = [
                 'ok' => $ok,
                 'failed' => $failed,
-                'quota_unresolved' => count($quotaRetry),
                 'processed_items' => $processedItems,
                 'skipped_items' => $skippedItems,
+                'entries' => $expanded->count(),
                 'dry_run' => $this->dryRun,
+            ];
+
+            $logger->info('Landlord finance collect finished', [
+                'entries' => $summary['entries'],
+                'ok' => $summary['ok'],
+                'failed' => $summary['failed'],
+                'quota_unresolved' => count($quotaRetry),
+                'processed_items' => $summary['processed_items'],
+                'skipped_items' => $summary['skipped_items'],
+                'dry_run' => $summary['dry_run'],
             ]);
 
             if ($failed > 0 && $ok === 0) {
@@ -191,6 +222,8 @@ class CollectLandlordFinance
 
             throw $e;
         }
+
+        return $summary;
     }
 
     /**
@@ -306,11 +339,13 @@ class CollectLandlordFinance
             }
 
             $child = LandlordFinanceSheet::query()->firstOrNew([
+                'portal_id' => (int) $entry->portal_id,
                 'spreadsheet_id' => $entry->spreadsheet_id,
                 'sheet_name' => $title,
             ]);
 
             $child->fill([
+                'portal_id' => (int) $entry->portal_id,
                 'title' => $entry->title,
                 'layout' => 'unit_tabs',
                 'is_active' => true,

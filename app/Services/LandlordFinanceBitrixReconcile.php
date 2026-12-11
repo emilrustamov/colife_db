@@ -130,7 +130,7 @@ class LandlordFinanceBitrixReconcile
         }
 
         $ownership = $this->pickCurrentOwnership($ownerships, (int) ($entry->bitrix_ownership_id ?? 0));
-        $bitrixContactId = trim((string) ($ownership['contactId'] ?? ''));
+        $bitrixContactIds = $this->ownershipContactIds($ownership);
         $bitrixApartmentId = $this->firstId(
             $ownership['parentId144'] ?? null,
             $ownership['ufCrm10_1693823301'] ?? null,
@@ -138,7 +138,14 @@ class LandlordFinanceBitrixReconcile
         $bitrixOwnershipId = (int) ($ownership['id'] ?? 0);
 
         $ownerIds = array_values(array_filter([$almaLandlord, $almaLandlord2], static fn (string $id): bool => $id !== ''));
-        $ownerMatch = $bitrixContactId !== '' && in_array($bitrixContactId, $ownerIds, true);
+        $matchedContactId = '';
+        foreach ($ownerIds as $ownerId) {
+            if (in_array($ownerId, $bitrixContactIds, true)) {
+                $matchedContactId = $ownerId;
+                break;
+            }
+        }
+        $ownerMatch = $matchedContactId !== '';
         $apartmentMatch = $bitrixApartmentId !== '' && $bitrixApartmentId === $almaUnit;
 
         if ($ownerMatch && $apartmentMatch) {
@@ -149,7 +156,7 @@ class LandlordFinanceBitrixReconcile
             return $base + [
                 'status' => 'matched',
                 'bitrix_ownership_id' => $bitrixOwnershipId,
-                'bitrix_contact_id' => $bitrixContactId,
+                'bitrix_contact_id' => $matchedContactId,
                 'bitrix_apartment_id' => $bitrixApartmentId,
             ];
         }
@@ -159,7 +166,8 @@ class LandlordFinanceBitrixReconcile
             $almaSide = $almaLandlord2 !== ''
                 ? $almaLandlord.'|'.$almaLandlord2
                 : $almaLandlord;
-            $parts[] = 'owner external_id Alma='.$almaSide.' Bitrix contactId='.($bitrixContactId !== '' ? $bitrixContactId : '∅');
+            $bitrixSide = $bitrixContactIds !== [] ? implode(',', $bitrixContactIds) : '∅';
+            $parts[] = 'owner external_id Alma='.$almaSide.' Bitrix contactIds='.$bitrixSide;
         }
         if (! $apartmentMatch) {
             $parts[] = 'apartment external_id Alma='.$almaUnit.' Bitrix='.($bitrixApartmentId !== '' ? $bitrixApartmentId : '∅');
@@ -168,7 +176,7 @@ class LandlordFinanceBitrixReconcile
         return $base + [
             'status' => 'mismatched',
             'bitrix_ownership_id' => $bitrixOwnershipId,
-            'bitrix_contact_id' => $bitrixContactId,
+            'bitrix_contact_id' => $matchedContactId !== '' ? $matchedContactId : ($bitrixContactIds[0] ?? ''),
             'bitrix_apartment_id' => $bitrixApartmentId,
             'bitrix_title' => (string) ($ownership['title'] ?? ''),
             'bitrix_stage' => (string) ($ownership['stageId'] ?? ''),
@@ -194,6 +202,7 @@ class LandlordFinanceBitrixReconcile
                 'title',
                 'stageId',
                 'contactId',
+                'contactIds',
                 'parentId144',
                 'ufCrm10_1693823301',
             ],
@@ -217,6 +226,13 @@ class LandlordFinanceBitrixReconcile
      */
     private function pickCurrentOwnership(array $ownerships, int $preferredId): array
     {
+        foreach ($ownerships as $item) {
+            $stage = strtoupper((string) ($item['stageId'] ?? ''));
+            if (str_contains($stage, ':NEW') || str_contains($stage, 'PREPARATION') || str_contains($stage, 'PROCESS')) {
+                return $item;
+            }
+        }
+
         if ($preferredId > 0) {
             foreach ($ownerships as $item) {
                 if ((int) ($item['id'] ?? 0) === $preferredId) {
@@ -225,14 +241,29 @@ class LandlordFinanceBitrixReconcile
             }
         }
 
-        foreach ($ownerships as $item) {
-            $stage = strtoupper((string) ($item['stageId'] ?? ''));
-            if (str_contains($stage, ':NEW') || str_contains($stage, 'PREPARATION') || str_contains($stage, 'PROCESS')) {
-                return $item;
+        return $ownerships[0];
+    }
+
+    /**
+     * @param  array<string, mixed>  $ownership
+     * @return list<string>
+     */
+    private function ownershipContactIds(array $ownership): array
+    {
+        $ids = [];
+        foreach ((array) ($ownership['contactIds'] ?? []) as $raw) {
+            $id = trim((string) $raw);
+            if ($id !== '' && $id !== '0') {
+                $ids[] = $id;
             }
         }
 
-        return $ownerships[0];
+        $primary = trim((string) ($ownership['contactId'] ?? ''));
+        if ($primary !== '' && $primary !== '0') {
+            $ids[] = $primary;
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /**

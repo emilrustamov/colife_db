@@ -44,10 +44,14 @@ const {
     hiddenKeys,
     settingsOpen,
     contactsExpanded,
+    nestedExpanded,
     visibleMenu,
     visibleTopLevelMenu,
     visibleContactsChildren,
     isContactsChildSelected,
+    visibleChildrenOf,
+    isNestedExpanded,
+    isNestedChildSelected,
     isLinkItem,
     loadHiddenKeys,
     syncSelectedKey,
@@ -458,6 +462,10 @@ onBeforeUnmount(() => {
                     :visible-contacts-children="visibleContactsChildren"
                     :contacts-expanded="contactsExpanded"
                     :is-contacts-child-selected="isContactsChildSelected"
+                    :nested-expanded="nestedExpanded"
+                    :visible-children-of="visibleChildrenOf"
+                    :is-nested-expanded="isNestedExpanded"
+                    :is-nested-child-selected="isNestedChildSelected"
                     :selected-key="selectedKey"
                     :hidden-keys="hiddenKeys"
                     :settings-open="settingsOpen"

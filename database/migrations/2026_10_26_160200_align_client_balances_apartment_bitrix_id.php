@@ -26,7 +26,7 @@ return new class extends Migration
             });
         }
 
-        if (Schema::getConnection()->getDriverName() === 'mysql') {
+        if (Schema::hasColumn('client_balances', 'apartment_id')) {
             DB::statement('ALTER TABLE client_balances MODIFY apartment_id CHAR(36) NOT NULL');
         }
 
@@ -36,9 +36,11 @@ return new class extends Migration
             });
         }
 
-        Schema::table('client_balances', function (Blueprint $table): void {
-            $table->unique(['apartment_bitrix_id', 'year', 'month'], 'client_balances_unique_period');
-        });
+        if (Schema::hasColumn('client_balances', 'apartment_bitrix_id')) {
+            Schema::table('client_balances', function (Blueprint $table): void {
+                $table->unique(['apartment_bitrix_id', 'year', 'month'], 'client_balances_unique_period');
+            });
+        }
     }
 
     /**
