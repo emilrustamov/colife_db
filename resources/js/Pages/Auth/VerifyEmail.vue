@@ -34,7 +34,7 @@ const logout = () => {
         <div class="ui-shell flex min-h-screen items-center justify-center p-4">
             <div class="ui-panel ui-enter relative w-full max-w-md rounded-2xl p-7 shadow-lg">
                 <img
-                    src="/images/colife-logo.png"
+                    src="/images/colife-logo.svg"
                     alt="COLIFE"
                     class="ui-logo mb-6 !h-10 !max-w-none"
                 >

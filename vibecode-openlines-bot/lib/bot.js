@@ -180,6 +180,7 @@ export function createBotWorker(config) {
     state.extras = state.extras || {};
     state.extras.crmEnabled = botCrmEnabled;
     state.extras.botDbId = botDbId;
+    state.extras.portalId = portalId;
     state.extras.botSlug = botSlug;
     state.extras.postponedFromDate = postponedFromDate;
     if (currency) state.extras.currency = currency;
@@ -1009,7 +1010,9 @@ export function createBotWorker(config) {
       .then(async () => {
         if (botDbId) {
           await warmBotHandbooks(botDbId);
-          await warmApartmentsCache(botDbId);
+        }
+        if (portalId) {
+          await warmApartmentsCache(portalId);
         }
       })
       .catch((err) => {

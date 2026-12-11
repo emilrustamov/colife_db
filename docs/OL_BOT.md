@@ -26,7 +26,7 @@
 - Supervisor: `colife-ol-bot` → `node --env-file=…/vibecode-openlines-bot/.env server.js`
 - Портал: `colifepacific` · source of truth ботов = `ol_bot_bots`
 - Модель: runtime из `ol_bot_settings.ai_model` per bot (UI Main → picker Alaio `/ai/models`); last resort `AI_MODEL`
-- Каталог: `ol_bot_apartments` (`bot_id` + `portal_id`); Tilda refresh по `catalog_source`:
+- Каталог: `ol_bot_apartments` по `portal_id` (общий для ботов портала; `bot_id` — кто последний sync); Tilda refresh по `catalog_source` бота:
   - `colife_ae` → colife.ae storeparts (catalog/featured/longterm)
   - `colife_hk` → colife.hk storeparts `902357546562` + promo `998038101362` (uid-dedupe)
   - пишет только в свой `bot_id`; in-memory cache per bot; поиск локальный

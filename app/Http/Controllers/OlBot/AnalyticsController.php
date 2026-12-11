@@ -44,7 +44,7 @@ class AnalyticsController extends Controller
         } elseif ($tab === 'weekly') {
             $weekly = $analytics->weeklySummary((int) $bot->id);
         } elseif ($tab === 'catalog') {
-            $apartments = $analytics->apartments((int) $bot->id, $page, 50, $q);
+            $apartments = $analytics->apartments((int) $bot->portal_id, $page, 50, $q);
         } else {
             $quotaReport = $alaioQuota->report((int) $bot->id, $period);
             $localUsage = $analytics->localUsage((int) $bot->id, $period);
@@ -61,7 +61,7 @@ class AnalyticsController extends Controller
             'apartments' => $apartments['data'],
             'apartmentsTotal' => $apartments['total'],
             'catalogSyncedAt' => $apartments['synced_at'],
-            'catalogCount' => OlBotApartment::query()->where('bot_id', $bot->id)->count(),
+            'catalogCount' => OlBotApartment::query()->where('portal_id', $bot->portal_id)->count(),
             'quotaReport' => $quotaReport,
             'localUsage' => $localUsage,
             'currentBot' => $bot->toSwitcherArray(),

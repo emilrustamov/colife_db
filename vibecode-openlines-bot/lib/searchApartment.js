@@ -338,12 +338,14 @@ export function extractDaysToCheckin(text) {
 
 /**
  * @param {string} text
- * @param {number|null|undefined} [botId]
+ * @param {number|null|undefined} [botId] handbook scope
+ * @param {number|null|undefined} [portalId] catalog scope
  * @returns {SearchApartmentsArgs}
  */
-export function extractSearchArgs(text, botId = null) {
+export function extractSearchArgs(text, botId = null, portalId = null) {
   const t = String(text || '');
   const argsBotId = botId;
+  const argsPortalId = portalId;
 
   /** @type {number[]} */
   const types = [];
@@ -418,7 +420,7 @@ export function extractSearchArgs(text, botId = null) {
     );
 
   const daysToCheckin = extractDaysToCheckin(t);
-  const area = matchAreasInText(t, argsBotId);
+  const area = matchAreasInText(t, argsBotId, argsPortalId);
 
   return {
     area,
@@ -436,7 +438,7 @@ export function extractSearchArgs(text, botId = null) {
  * @param {object} item
  * @returns {Array<{period:number, price:number}>}
  */
-function convertPriceVariants(item) {
+export function convertPriceVariants(item) {
   const raw = item.priceVariants || [];
   const variants = raw
     .map((v) => {
@@ -446,7 +448,8 @@ function convertPriceVariants(item) {
         price: Number.parseFloat(String(v.price || '').replace(/\s+/g, '')),
       };
     })
-    .filter((v) => Number.isFinite(v.price));
+    .filter((v) => Number.isFinite(v.price))
+    .sort((a, b) => a.period - b.period);
   if (!variants.length && Number.isFinite(item.price)) {
     variants.push({
       period: item.priceUnit === 'year' ? 12 : 1,
@@ -457,11 +460,13 @@ function convertPriceVariants(item) {
 }
 
 /**
+ * Pick ladder price for a stay length (months). Without period — cheapest rung.
+ *
  * @param {Array<{period:number, price:number}>} priceVariants
- * @param {number|undefined} period
+ * @param {number|null|undefined} period
  * @returns {number|null}
  */
-function getPriceToCheck(priceVariants, period) {
+export function getPriceToCheck(priceVariants, period) {
   if (!priceVariants.length) return null;
   if (period) {
     let latestPrice;
@@ -713,7 +718,7 @@ export function classifyBudgetTarget(args, sourceApartments = loadApartments()) 
   const typeLabels = (args.types ?? []).map((item) => typeToLabel(item)).filter(Boolean);
   const floorPrices = sourceApartments
     .filter((item) => !typeLabels.length || typeLabels.includes(String(item.type || '')))
-    .map((item) => Number(item.price))
+    .map((item) => getPriceToCheck(convertPriceVariants(item), args.period))
     .filter((n) => Number.isFinite(n) && n > 0);
   const catalogMin = floorPrices.length ? Math.min(...floorPrices) : null;
   if (catalogMin != null && price < catalogMin) {

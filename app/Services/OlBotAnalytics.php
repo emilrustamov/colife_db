@@ -157,14 +157,14 @@ class OlBotAnalytics
     }
 
     /**
-     * Paginated apartment catalog snapshot used by the bot.
+     * Paginated apartment catalog snapshot for a portal (shared by its bots).
      *
      * @return array{data: list<OlBotApartment>, total: int, synced_at: string|null}
      */
-    public function apartments(int $botId, int $page = 1, int $perPage = 50, ?string $q = null): array
+    public function apartments(int $portalId, int $page = 1, int $perPage = 50, ?string $q = null): array
     {
         $query = OlBotApartment::query()
-            ->where('bot_id', $botId)
+            ->where('portal_id', $portalId)
             ->orderBy('area')
             ->orderBy('title');
         if ($q) {
@@ -184,6 +184,7 @@ class OlBotAnalytics
         $total = (clone $query)->count();
         $data = $query->forPage($page, $perPage)->get([
             'id',
+            'portal_id',
             'bot_id',
             'uid',
             'title',
@@ -198,10 +199,11 @@ class OlBotAnalytics
             'category',
             'price_unit',
             'price',
+            'price_variants_json',
             'synced_at',
         ]);
 
-        $syncedAt = OlBotApartment::query()->where('bot_id', $botId)->max('synced_at');
+        $syncedAt = OlBotApartment::query()->where('portal_id', $portalId)->max('synced_at');
 
         return [
             'data' => $data->all(),

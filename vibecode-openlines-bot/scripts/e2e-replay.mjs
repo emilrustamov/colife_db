@@ -344,6 +344,7 @@ async function runScenario(item) {
     state.extras = state.extras || {};
     state.extras.crmWebhook = webhook;
     state.extras.botDbId = 1;
+    state.extras.portalId = 1;
     console.log(`[${item.scenario}] CRM deal #${dealId}`);
   }
 

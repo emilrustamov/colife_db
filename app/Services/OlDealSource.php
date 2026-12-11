@@ -89,7 +89,7 @@ class OlDealSource
     /**
      * Match first-message text against configured OL source rules.
      *
-     * @return array{name: string, source_id: string|null, promo_value: int|string|null, category_id: int, patterns: list<string>}|null
+     * @return array{name: string, source_id: string|null, promo_value: int|string|null, category_id: int, category_ids: list<int>, patterns: list<string>}|null
      */
     public function matchTextRule(string $text, int $lineId): ?array
     {
@@ -131,7 +131,7 @@ class OlDealSource
     }
 
     /**
-     * @param  array{name: string, source_id: string|null, promo_value: int|string|null, category_id: int, patterns: list<string>}  $rule
+     * @param  array{name: string, source_id: string|null, promo_value: int|string|null, category_id: int, category_ids: list<int>, patterns: list<string>}  $rule
      * @return string applied|skip_category|skip_stage|skip_flag
      */
     private function applyMatchedRule(
@@ -145,15 +145,20 @@ class OlDealSource
         $logger = Log::channel('bitrix_open_lines');
         $ufFlag = (string) config('open_lines_source.uf_flag');
         $ufValue = (string) config('open_lines_source.uf_flag_value', 'Y');
-        $categoryId = (int) $rule['category_id'];
+        $allowedCategories = $rule['category_ids'] ?? [(int) $rule['category_id']];
+        if (! is_array($allowedCategories) || $allowedCategories === []) {
+            $allowedCategories = [(int) $rule['category_id']];
+        }
+        $allowedCategories = array_values(array_map('intval', $allowedCategories));
         $deal = $this->bitrixRest->postJson('crm.deal.get', ['id' => $dealId], $domain);
         $fields = is_array($deal['result'] ?? null) ? $deal['result'] : [];
+        $dealCategoryId = (int) ($fields['CATEGORY_ID'] ?? -1);
 
-        if (! $ignoreCategory && (int) ($fields['CATEGORY_ID'] ?? -1) !== $categoryId) {
+        if (! $ignoreCategory && ! in_array($dealCategoryId, $allowedCategories, true)) {
             $logger->info('OL_SOURCE_SKIP_CATEGORY', [
                 'deal_id' => $dealId,
                 'category_id' => $fields['CATEGORY_ID'] ?? null,
-                'expected_category_id' => $categoryId,
+                'expected_category_ids' => $allowedCategories,
                 'rule' => $rule['name'],
             ]);
 
@@ -328,7 +333,7 @@ class OlDealSource
     }
 
     /**
-     * @return array{name: string, source_id: string|null, promo_value: int|string|null, category_id: int, patterns: list<string>}|null
+     * @return array{name: string, source_id: string|null, promo_value: int|string|null, category_id: int, category_ids: list<int>, patterns: list<string>}|null
      */
     private function matchRule(string $text, int $lineId): ?array
     {
@@ -368,13 +373,14 @@ class OlDealSource
                             : $rule['promo_value'];
                     }
 
+                    $categoryIds = $this->ruleCategoryIds($rule, $defaultCategoryId);
+
                     return [
                         'name' => $name,
                         'source_id' => $sourceId !== '' ? $sourceId : null,
                         'promo_value' => $promoValue,
-                        'category_id' => array_key_exists('category_id', $rule)
-                            ? (int) $rule['category_id']
-                            : $defaultCategoryId,
+                        'category_id' => $categoryIds[0],
+                        'category_ids' => $categoryIds,
                         'patterns' => array_values(array_map('strval', $patterns)),
                     ];
                 }
@@ -382,6 +388,30 @@ class OlDealSource
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $rule
+     * @return list<int>
+     */
+    private function ruleCategoryIds(array $rule, int $defaultCategoryId): array
+    {
+        if (array_key_exists('category_ids', $rule) && is_array($rule['category_ids'])) {
+            $ids = [];
+            foreach ($rule['category_ids'] as $id) {
+                $ids[] = (int) $id;
+            }
+            $ids = array_values(array_unique($ids));
+            if ($ids !== []) {
+                return $ids;
+            }
+        }
+
+        if (array_key_exists('category_id', $rule)) {
+            return [(int) $rule['category_id']];
+        }
+
+        return [$defaultCategoryId];
     }
 
     /**

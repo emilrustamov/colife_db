@@ -42,7 +42,9 @@ export const MENU_GROUPS = [
         keys: [
             'ol-bot',
             'ol-bot-analytics',
+            'ol-bot-weekly',
             'ol-bot-catalog',
+            'ol-bot-quota',
             'ol-bot-templates',
             'ol-bot-bots',
             'ol-bot-sandbox',
@@ -55,7 +57,9 @@ export const NESTED_MENU_CHILDREN = {
     contacts: ['contact-phones', 'contact-emails'],
     'ol-bot': [
         'ol-bot-analytics',
+        'ol-bot-weekly',
         'ol-bot-catalog',
+        'ol-bot-quota',
         'ol-bot-templates',
         'ol-bot-bots',
         'ol-bot-sandbox',

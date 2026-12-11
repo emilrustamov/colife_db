@@ -27,34 +27,59 @@ const props = defineProps({
 
 const { t, formatDateTime } = useOlBotI18n();
 const search = ref(props.q || '');
-const activeKey = computed(() => (props.tab === 'catalog' ? 'ol-bot-catalog' : 'ol-bot-analytics'));
+const activeKey = computed(() => {
+    if (props.tab === 'catalog') {
+        return 'ol-bot-catalog';
+    }
+    if (props.tab === 'weekly') {
+        return 'ol-bot-weekly';
+    }
+    if (props.tab === 'quota') {
+        return 'ol-bot-quota';
+    }
+    return 'ol-bot-analytics';
+});
 
 watch(() => props.q, (value) => {
     search.value = value || '';
+});
+
+const pageTitle = computed(() => {
+    if (props.tab === 'catalog') {
+        return t('catalogTab');
+    }
+    if (props.tab === 'weekly') {
+        return t('weeklySummary');
+    }
+    if (props.tab === 'quota') {
+        return t('quotaTab');
+    }
+    return t('analyticsTitle');
 });
 
 const subtitle = computed(() => {
     if (props.tab === 'quota') {
         return t('quotaSubtitle');
     }
-    const base = `${t('catalogSnapshot')}: ${props.catalogCount}`;
-    if (props.tab === 'catalog' && props.catalogSyncedAt) {
-        return `${base} · ${t('catalogSynced')} ${formatDateTime(props.catalogSyncedAt)}`;
+    if (props.tab === 'catalog') {
+        const base = `${t('catalogSnapshot')}: ${props.catalogCount}`;
+        if (props.catalogSyncedAt) {
+            return `${base} · ${t('catalogSynced')} ${formatDateTime(props.catalogSyncedAt)}`;
+        }
+        return base;
     }
-    return base;
+    return '';
 });
 
-/**
- * @param {string} tab
- * @returns {void}
- */
-const goTab = (tab) => {
-    router.get('/ol-bot/analytics', {
-        tab,
-        period: tab === 'quota' ? props.period : undefined,
-        q: tab === 'chats' || tab === 'catalog' ? (search.value || undefined) : undefined,
-    }, { preserveState: true });
-};
+const switcherRedirect = computed(() => {
+    if (props.tab === 'chats') {
+        return '/ol-bot/analytics';
+    }
+    if (props.tab === 'quota') {
+        return `/ol-bot/analytics?tab=quota&period=${props.period || 'day'}`;
+    }
+    return `/ol-bot/analytics?tab=${props.tab}`;
+});
 
 /**
  * @param {string} period
@@ -94,15 +119,43 @@ const nextPage = (delta) => {
 const fmtSec = (value) => (value == null ? '—' : `${value}s`);
 
 /**
- * @param {{ price?: number|null, price_unit?: string|null }} row
+ * @returns {string}
+ */
+const catalogCurrency = () => {
+    const code = String(props.currentBot?.portal_code || '').toLowerCase();
+    if (code === 'hk') {
+        return 'HKD';
+    }
+    return 'AED';
+};
+
+/**
+ * @param {{ price?: number|null, price_unit?: string|null, price_variants_json?: Array<{period?: string, price?: string|number}>|null }} row
  * @returns {string}
  */
 const fmtPrice = (row) => {
+    const currency = catalogCurrency();
+    const variants = Array.isArray(row.price_variants_json) ? row.price_variants_json : [];
+    if (variants.length) {
+        return variants
+            .map((v) => {
+                const price = Number(v.price);
+                const period = String(v.period || '').trim();
+                if (!Number.isFinite(price)) {
+                    return null;
+                }
+                return period
+                    ? `${price.toLocaleString()} ${currency} / ${period}`
+                    : `${price.toLocaleString()} ${currency}`;
+            })
+            .filter(Boolean)
+            .join(' · ') || '—';
+    }
     if (row.price == null) {
         return '—';
     }
     const unit = row.price_unit ? ` / ${row.price_unit}` : '';
-    return `${Number(row.price).toLocaleString()} AED${unit}`;
+    return `${Number(row.price).toLocaleString()} ${currency}${unit}`;
 };
 
 const listTotal = computed(() => (props.tab === 'catalog' ? props.apartmentsTotal : props.total));
@@ -135,71 +188,36 @@ const quota = computed(() => props.quotaReport?.quota || null);
 
 <template>
     <OlBotLayout
-        :title="t('analyticsTitle')"
+        :title="pageTitle"
         :subtitle="subtitle"
         :active-key="activeKey"
     >
-        <div class="mb-3">
-            <BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/analytics" />
-        </div>
-        <div class="flex flex-wrap gap-1.5">
-            <button
-                type="button"
-                class="ui-btn"
-                :class="tab === 'chats' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                @click="goTab('chats')"
-            >
-                {{ t('chats') }}
-            </button>
-            <button
-                type="button"
-                class="ui-btn"
-                :class="tab === 'weekly' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                @click="goTab('weekly')"
-            >
-                {{ t('weeklySummary') }}
-            </button>
-            <button
-                type="button"
-                class="ui-btn"
-                :class="tab === 'catalog' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                @click="goTab('catalog')"
-            >
-                {{ t('catalogTab') }}
-            </button>
-            <button
-                type="button"
-                class="ui-btn"
-                :class="tab === 'quota' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                @click="goTab('quota')"
-            >
-                {{ t('quotaTab') }}
-            </button>
-        </div>
-
         <div v-if="tab === 'chats'" class="space-y-3">
-            <form class="flex flex-wrap gap-2" @submit.prevent="submitSearch">
-                <div class="relative min-w-0 flex-1 max-w-md">
-                    <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.75"
-                        class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
-                        aria-hidden="true"
-                    >
-                        <circle cx="11" cy="11" r="7" />
-                        <path stroke-linecap="round" d="m20 20-3-3" />
-                    </svg>
-                    <input
-                        v-model="search"
-                        class="ui-input !pl-9"
-                        placeholder="chat / dialog / deal / tag / reason"
-                    >
-                </div>
-                <button type="submit" class="ui-btn ui-btn-primary">{{ t('search') }}</button>
-            </form>
+            <div class="flex flex-wrap items-center gap-2">
+                <BotSwitcher :bots="bots" :current-bot="currentBot" :redirect="switcherRedirect" />
+                <form class="flex min-w-0 flex-1 flex-wrap items-center gap-2" @submit.prevent="submitSearch">
+                    <div class="relative min-w-[12rem] flex-1">
+                        <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.75"
+                            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                            aria-hidden="true"
+                        >
+                            <circle cx="11" cy="11" r="7" />
+                            <path stroke-linecap="round" d="m20 20-3-3" />
+                        </svg>
+                        <input
+                            v-model="search"
+                            class="ui-input !pl-9"
+                            placeholder="chat / dialog / deal / tag / reason"
+                        >
+                    </div>
+                    <button type="submit" class="ui-btn ui-btn-primary">{{ t('search') }}</button>
+                </form>
+            </div>
 
             <div class="ui-panel ui-scroll overflow-x-auto">
                 <table class="min-w-full text-left text-sm">
@@ -285,69 +303,77 @@ const quota = computed(() => props.quotaReport?.quota || null);
             </div>
         </div>
 
-        <div v-else-if="tab === 'weekly'" class="ui-panel ui-scroll overflow-x-auto">
-            <table class="min-w-full text-left text-sm">
-                <thead class="bg-surface-muted text-xs uppercase tracking-wide text-ink-muted">
-                    <tr>
-                        <th class="px-3 py-2.5">Week</th>
-                        <th class="px-3 py-2.5">Chats</th>
-                        <th class="px-3 py-2.5">Msgs</th>
-                        <th class="px-3 py-2.5">Avg dur</th>
-                        <th class="px-3 py-2.5">Avg 1st</th>
-                        <th class="px-3 py-2.5">Esc %</th>
-                        <th class="px-3 py-2.5">Unknown</th>
-                        <th class="px-3 py-2.5">User req</th>
-                        <th class="px-3 py-2.5">Rule</th>
-                        <th class="px-3 py-2.5">Credits</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr
-                        v-for="row in weekly"
-                        :key="row.week_start"
-                        class="border-t border-line transition hover:bg-surface-muted/60"
-                    >
-                        <td class="px-3 py-2.5 text-ink">{{ formatDateTime(row.week_start) }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ row.chats }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ row.messages }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ fmtSec(row.avg_duration_sec) }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ fmtSec(row.avg_first_response_sec) }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ row.escalated_pct }}%</td>
-                        <td class="px-3 py-2.5 text-ink">{{ row.escalate_unknown }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ row.escalate_user_requested }}</td>
-                        <td class="px-3 py-2.5 text-ink">{{ row.escalate_rule }}</td>
-                        <td class="px-3 py-2.5 text-ink whitespace-nowrap">{{ formatCredits(row.credits) }}</td>
-                    </tr>
-                    <tr v-if="weekly.length === 0">
-                        <td colspan="10" class="px-3 py-10 text-center text-sm text-ink-muted">No weekly data</td>
-                    </tr>
-                </tbody>
-            </table>
+        <div v-else-if="tab === 'weekly'" class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+                <BotSwitcher :bots="bots" :current-bot="currentBot" :redirect="switcherRedirect" />
+            </div>
+            <div class="ui-panel ui-scroll overflow-x-auto">
+                <table class="min-w-full text-left text-sm">
+                    <thead class="bg-surface-muted text-xs uppercase tracking-wide text-ink-muted">
+                        <tr>
+                            <th class="px-3 py-2.5">Week</th>
+                            <th class="px-3 py-2.5">Chats</th>
+                            <th class="px-3 py-2.5">Msgs</th>
+                            <th class="px-3 py-2.5">Avg dur</th>
+                            <th class="px-3 py-2.5">Avg 1st</th>
+                            <th class="px-3 py-2.5">Esc %</th>
+                            <th class="px-3 py-2.5">Unknown</th>
+                            <th class="px-3 py-2.5">User req</th>
+                            <th class="px-3 py-2.5">Rule</th>
+                            <th class="px-3 py-2.5">Credits</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr
+                            v-for="row in weekly"
+                            :key="row.week_start"
+                            class="border-t border-line transition hover:bg-surface-muted/60"
+                        >
+                            <td class="px-3 py-2.5 text-ink">{{ formatDateTime(row.week_start) }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ row.chats }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ row.messages }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ fmtSec(row.avg_duration_sec) }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ fmtSec(row.avg_first_response_sec) }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ row.escalated_pct }}%</td>
+                            <td class="px-3 py-2.5 text-ink">{{ row.escalate_unknown }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ row.escalate_user_requested }}</td>
+                            <td class="px-3 py-2.5 text-ink">{{ row.escalate_rule }}</td>
+                            <td class="px-3 py-2.5 text-ink whitespace-nowrap">{{ formatCredits(row.credits) }}</td>
+                        </tr>
+                        <tr v-if="weekly.length === 0">
+                            <td colspan="10" class="px-3 py-10 text-center text-sm text-ink-muted">No weekly data</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
 
         <div v-else-if="tab === 'catalog'" class="space-y-3">
-            <form class="flex flex-wrap gap-2" @submit.prevent="submitSearch">
-                <div class="relative min-w-0 flex-1 max-w-md">
-                    <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.75"
-                        class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
-                        aria-hidden="true"
-                    >
-                        <circle cx="11" cy="11" r="7" />
-                        <path stroke-linecap="round" d="m20 20-3-3" />
-                    </svg>
-                    <input
-                        v-model="search"
-                        class="ui-input !pl-9"
-                        :placeholder="t('catalogSearchPlaceholder')"
-                    >
-                </div>
-                <button type="submit" class="ui-btn ui-btn-primary">{{ t('search') }}</button>
-            </form>
+            <div class="flex flex-wrap items-center gap-2">
+                <BotSwitcher :bots="bots" :current-bot="currentBot" :redirect="switcherRedirect" />
+                <form class="flex min-w-0 flex-1 flex-wrap items-center gap-2" @submit.prevent="submitSearch">
+                    <div class="relative min-w-[12rem] flex-1">
+                        <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.75"
+                            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                            aria-hidden="true"
+                        >
+                            <circle cx="11" cy="11" r="7" />
+                            <path stroke-linecap="round" d="m20 20-3-3" />
+                        </svg>
+                        <input
+                            v-model="search"
+                            class="ui-input !pl-9"
+                            :placeholder="t('catalogSearchPlaceholder')"
+                        >
+                    </div>
+                    <button type="submit" class="ui-btn ui-btn-primary">{{ t('search') }}</button>
+                </form>
+            </div>
 
             <div class="ui-panel ui-scroll overflow-x-auto">
                 <table class="min-w-full text-left text-sm">
@@ -406,31 +432,34 @@ const quota = computed(() => props.quotaReport?.quota || null);
         </div>
 
         <div v-else-if="tab === 'quota'" class="space-y-4">
-            <div class="flex flex-wrap gap-1.5">
-                <button
-                    type="button"
-                    class="ui-btn"
-                    :class="period === 'day' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                    @click="goPeriod('day')"
-                >
-                    {{ t('periodDay') }}
-                </button>
-                <button
-                    type="button"
-                    class="ui-btn"
-                    :class="period === 'week' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                    @click="goPeriod('week')"
-                >
-                    {{ t('periodWeek') }}
-                </button>
-                <button
-                    type="button"
-                    class="ui-btn"
-                    :class="period === 'month' ? 'ui-btn-primary' : 'ui-btn-secondary'"
-                    @click="goPeriod('month')"
-                >
-                    {{ t('periodMonth') }}
-                </button>
+            <div class="flex flex-wrap items-center gap-2">
+                <BotSwitcher :bots="bots" :current-bot="currentBot" :redirect="switcherRedirect" />
+                <div class="flex flex-wrap gap-1.5">
+                    <button
+                        type="button"
+                        class="ui-btn"
+                        :class="period === 'day' ? 'ui-btn-primary' : 'ui-btn-secondary'"
+                        @click="goPeriod('day')"
+                    >
+                        {{ t('periodDay') }}
+                    </button>
+                    <button
+                        type="button"
+                        class="ui-btn"
+                        :class="period === 'week' ? 'ui-btn-primary' : 'ui-btn-secondary'"
+                        @click="goPeriod('week')"
+                    >
+                        {{ t('periodWeek') }}
+                    </button>
+                    <button
+                        type="button"
+                        class="ui-btn"
+                        :class="period === 'month' ? 'ui-btn-primary' : 'ui-btn-secondary'"
+                        @click="goPeriod('month')"
+                    >
+                        {{ t('periodMonth') }}
+                    </button>
+                </div>
             </div>
 
             <div v-if="!quotaReport?.ok" class="ui-panel p-4 text-sm text-ink-muted">

@@ -176,10 +176,17 @@ class OpenLinesBackfillSourcesCommand extends Command
 
         $ids = [(int) config('open_lines_source.category_id', 0)];
         foreach (config('open_lines_source.rules', []) as $rule) {
-            if (! is_array($rule) || ! array_key_exists('category_id', $rule)) {
+            if (! is_array($rule)) {
                 continue;
             }
-            $ids[] = (int) $rule['category_id'];
+            if (array_key_exists('category_ids', $rule) && is_array($rule['category_ids'])) {
+                foreach ($rule['category_ids'] as $id) {
+                    $ids[] = (int) $id;
+                }
+            }
+            if (array_key_exists('category_id', $rule)) {
+                $ids[] = (int) $rule['category_id'];
+            }
         }
 
         return array_values(array_unique($ids));

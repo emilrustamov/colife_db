@@ -2,6 +2,8 @@ import { loadApartments } from './catalog.js';
 import { canReplaceCategory } from './categories.js';
 import {
   classifyBudgetTarget,
+  convertPriceVariants,
+  getPriceToCheck,
   searchApartments,
   unitFitsMoveIn,
 } from './searchApartment.js';
@@ -31,8 +33,8 @@ import {
  * @param {import('./state.js').DialogState|null|undefined} state
  * @returns {number}
  */
-function catalogBotId(state) {
-  const id = Number(state?.extras?.botDbId);
+function catalogPortalId(state) {
+  const id = Number(state?.extras?.portalId);
   return Number.isFinite(id) && id > 0 ? id : 0;
 }
 
@@ -53,19 +55,23 @@ export function findByUnitNumber(unitNumber, apartments = loadApartments()) {
 
 /**
  * @param {number[]|undefined} types
- * @param {number|null|undefined} [botId]
- * @returns {{ min_price?: number, error?: string }}
+ * @param {number|null|undefined} [portalId]
+ * @param {number|null|undefined} [period] stay length in months
+ * @returns {{ min_price?: number, count?: number, period?: number|null, error?: string }}
  */
-export function getMinPrice(types, botId = null) {
-  const apartments = loadApartments(botId);
+export function getMinPrice(types, portalId = null, period = null) {
+  const apartments = loadApartments(portalId);
   let pool = apartments;
   if (Array.isArray(types) && types.length) {
     const wanted = new Set(types.map(Number));
     pool = apartments.filter((item) => wanted.has(roomsFromCatalogType(item.type)));
   }
-  const prices = pool.map((i) => Number(i.price)).filter((n) => Number.isFinite(n) && n > 0);
+  const stay = period != null && Number(period) > 0 ? Number(period) : null;
+  const prices = pool
+    .map((item) => getPriceToCheck(convertPriceVariants(item), stay))
+    .filter((n) => Number.isFinite(n) && n > 0);
   if (!prices.length) return { error: 'not_found' };
-  return { min_price: Math.min(...prices), count: pool.length };
+  return { min_price: Math.min(...prices), count: pool.length, period: stay };
 }
 
 /**
@@ -163,7 +169,7 @@ export function handoffSearchGate(state) {
  */
 export async function executeTool(state, name, args, runtime) {
   const a = args && typeof args === 'object' ? args : {};
-  const botId = catalogBotId(state);
+  const portalId = catalogPortalId(state);
 
   if (name === 'search_apartments') {
     const blocked = blockApartmentCatalogTools(state);
@@ -182,7 +188,7 @@ export async function executeTool(state, name, args, runtime) {
       period: a.period ?? state.period,
       exclude_ids: exclude,
       move_in_date: a.move_in_date || state.routingMoveInDate,
-    }, loadApartments(botId));
+    }, loadApartments(portalId));
     state.searchAttempts = (Number(state.searchAttempts) || 0) + 1;
     if (result.emptyCatalog) state.extras.catalogEmpty = true;
     const currency = String(state.extras?.currency || '').trim();
@@ -207,13 +213,14 @@ export async function executeTool(state, name, args, runtime) {
   if (name === 'get_min_price') {
     const blocked = blockApartmentCatalogTools(state);
     if (blocked) return { ...blocked };
-    return getMinPrice(a.types, botId);
+    const period = a.period != null ? Number(a.period) : state.period;
+    return getMinPrice(a.types, portalId, period);
   }
 
   if (name === 'get_apartment_by_unit_number') {
     const unit = String(a.unitNumber || '').trim();
     state.unitNumber = unit || state.unitNumber;
-    const found = applyCatalogUnitToState(state, findByUnitNumber(unit, loadApartments(botId)));
+    const found = applyCatalogUnitToState(state, findByUnitNumber(unit, loadApartments(portalId)));
     if (!found) return { error: 'not_found' };
     const fit = unitFitsMoveIn(
       found.availableFrom,
@@ -265,7 +272,7 @@ export async function executeTool(state, name, args, runtime) {
       days_to_checkin: a.days_to_checkin ?? state.extras.days_to_checkin,
       exclude_ids: state.excludeIds,
       move_in_date: a.move_in_date || state.routingMoveInDate,
-    }, loadApartments(botId));
+    }, loadApartments(portalId));
     if (result.category && canReplaceCategory(state.category, result.category)) {
       state.category = result.category;
       const mapped = scenarioForCategory(result.category);

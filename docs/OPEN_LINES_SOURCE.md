@@ -10,10 +10,10 @@
 
 - Портал: только `colifepacific.bitrix24.com` (`B24_HK_PORTAL_DOMAIN`)
 - Линии: `LINE=5` (Sales WABA +85251029674, правила по умолчанию + промокоды) и `LINE=31` (Acquisition 85253435916 — только «Аквизишен WA Target»)
-- Воронки: `CATEGORY_ID = 0` (Sales) для правил по умолчанию; `CATEGORY_ID = 9` (Acquisition) для «Аквизишен WA Target»
+- Воронки: `CATEGORY_ID = 0` (Sales) для правил по умолчанию; `CATEGORY_ID = 9` (Acquisition) для «Аквизишен WA Target»; Promo Cantonese — `0` (Sales) + `13` (Marketing)
 - Стадии: только «в работе» (`STAGE_SEMANTIC_ID = P`); success (`S`) и fail (`F`) — skip
 - Событие: `ONOPENLINEMESSAGEADD`
-- У правила можно задать свои `line_id` / `category_id`; иначе берутся `OPEN_LINES_SOURCE_LINE_ID` / `OPEN_LINES_SOURCE_CATEGORY_ID`
+- У правила можно задать свои `line_id` / `category_id` / `category_ids`; иначе берутся `OPEN_LINES_SOURCE_LINE_ID` / `OPEN_LINES_SOURCE_CATEGORY_ID`
 - Правила с `promo_value` пишут `UF_CRM_1793861655792` и **не** меняют `SOURCE_ID`
 
 ## Пути локального приложения
@@ -65,6 +65,7 @@ Job стартует с задержкой **60 с** (сделка успева�
 | Promo Home (room) | `UF_CRM_1793861655792=4437` | `…promo code is HOME` |
 | Promo Move (room) | `UF_CRM_1793861655792=4439` | `…promo code is MOVE` |
 | Promo Dream (room) | `UF_CRM_1793861655792=4441` | `…promo code is DREAM` |
+| Promo Cantonese | `UF_CRM_1793861655792=4551` | LINE **5**, categories **0/13**; `我想搵港島嘅房` |
 | Аквизишен WA Target | `SOURCE_ID=32` | LINE **31**, category **9**; `I am the owner and want to rent out my flat`, `rent out my flat on HK Island` |
 
 ## Файлы модуля
@@ -86,7 +87,7 @@ Job стартует с задержкой **60 с** (сделка успева�
 - `B24_HK_CLIENT_ID`, `B24_HK_CLIENT_SECRET` — то же приложение, что для пауз
 - `BITRIX_OPEN_LINES_HANDLER_URL` (по умолчанию `{APP_URL}/api/webhooks/bitrix/open-lines`)
 - `BITRIX_OPEN_LINES_APPLICATION_TOKEN` (**обязателен**; пустой = reject всех OL webhook / install/save). Это `application_token` того же локального HK-приложения (`B24_HK_CLIENT_ID`), что и для пауз — значение с install / из карточки приложения на `colifepacific.bitrix24.com`.
-- Backfill пропущенных лидов: `php artisan open-lines:backfill-sources --since=2026-11-16` (`--dry-run`, `--deal=ID`, `--categories=13`, `--ignore-category`). Category 13 в live-правила не добавляем — только ops-backfill.
+- Backfill пропущенных лидов: `php artisan open-lines:backfill-sources --since=2026-11-16` (`--dry-run`, `--deal=ID`, `--categories=13`, `--ignore-category`). Category 13 в live только для Promo Cantonese; остальное — ops-backfill.
 
 ## Логи
 

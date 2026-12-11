@@ -274,7 +274,7 @@ watch(
     <aside class="ui-sidebar flex h-full min-h-0 flex-col overflow-hidden border-b border-line lg:border-r lg:border-b-0">
         <div class="flex shrink-0 items-center justify-between gap-2 px-3.5 py-3.5">
             <img
-                src="/images/colife-logo.png"
+                src="/images/colife-logo.svg"
                 alt="COLIFE"
                 class="ui-logo"
             >

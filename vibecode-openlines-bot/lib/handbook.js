@@ -90,15 +90,16 @@ export function loadAreasHandbook(botId = null) {
 }
 
 /**
- * @param {number|null|undefined} botId
+ * @param {number|null|undefined} botId handbook scope
+ * @param {number|null|undefined} [portalId] catalog scope
  * @returns {{ names: string[], aliases: Record<string, string> }}
  */
-export function areaDirectory(botId = null) {
+export function areaDirectory(botId = null, portalId = null) {
   const areasBook = loadAreasHandbook(botId);
   const aliases = { ...(areasBook.aliases || {}) };
   /** @type {Set<string>} */
   const names = new Set((areasBook.names || []).map(String));
-  for (const item of loadApartments(botId)) {
+  for (const item of loadApartments(portalId)) {
     const area = String(item.area || '').trim();
     if (area) names.add(area);
   }
@@ -109,12 +110,13 @@ export function areaDirectory(botId = null) {
 
 /**
  * @param {string} text
- * @param {number|null|undefined} [botId]
+ * @param {number|null|undefined} [botId] handbook scope
+ * @param {number|null|undefined} [portalId] catalog scope
  * @returns {string[]}
  */
-export function matchAreasInText(text, botId = null) {
+export function matchAreasInText(text, botId = null, portalId = null) {
   const lower = String(text || '').toLowerCase();
-  const { names, aliases } = areaDirectory(botId);
+  const { names, aliases } = areaDirectory(botId, portalId);
   /** @type {Array<{ needle: string, out: string }>} */
   const needles = [];
   for (const name of names) {

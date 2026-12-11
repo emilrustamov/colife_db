@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import { setApartmentsCache } from '../lib/catalog.js';
 import {
   classifyBudgetTarget,
+  convertPriceVariants,
   extractDaysToCheckin,
   extractSearchArgs,
+  getPriceToCheck,
   searchApartments,
 } from '../lib/searchApartment.js';
+import { getMinPrice } from '../lib/tools.js';
 import { expectedDaysUntil, warmTestHandbooks } from './helpers.js';
 
 warmTestHandbooks();
@@ -23,7 +26,11 @@ const sample = [
     category: 'A',
     priceUnit: 'month',
     price: 6599,
-    priceVariants: [{ period: '1 month', price: '6599' }],
+    priceVariants: [
+      { period: '1 month', price: '6599' },
+      { period: '6 months', price: '6199' },
+      { period: '12 months', price: '5499' },
+    ],
     text: 'Studio in JVC',
   },
   {
@@ -37,7 +44,10 @@ const sample = [
     category: 'A',
     priceUnit: 'month',
     price: 6899,
-    priceVariants: [{ period: '1 month', price: '6899' }],
+    priceVariants: [
+      { period: '1 month', price: '6899' },
+      { period: '12 months', price: '5799' },
+    ],
     text: 'Studio 2',
   },
   {
@@ -174,6 +184,18 @@ test('parses informal RU lead with budget range and Dec dates', () => {
   assert.deepEqual(follow.types, [0]);
 });
 
+test('get_min_price and ladder use period, not scalar month only', () => {
+  const ladder = convertPriceVariants(sample[0]);
+  assert.equal(getPriceToCheck(ladder, 1), 6599);
+  assert.equal(getPriceToCheck(ladder, 6), 6199);
+  assert.equal(getPriceToCheck(ladder, 12), 5499);
+  assert.equal(getPriceToCheck(ladder, null), 5499);
+
+  assert.equal(getMinPrice([0], null, 1).min_price, 6599);
+  assert.equal(getMinPrice([0], null, 12).min_price, 5499);
+  assert.equal(getMinPrice([0], null, null).min_price, 5499);
+});
+
 test('classify_budget_target target vs out_of_budget', () => {
   assert.equal(
     classifyBudgetTarget({ price: 7000, days_to_checkin: 90 }, sample).category,
@@ -205,5 +227,18 @@ test('classify_budget_target target vs out_of_budget', () => {
     sample,
   );
   assert.equal(urgentOob.category, 'out_of_budget');
-  assert.equal(urgentOob.min_price, 6599);
+  assert.equal(urgentOob.min_price, 5499);
+
+  const oobForMonth = classifyBudgetTarget(
+    { price: 6000, days_to_checkin: 10, period: 1, exclude_ids: [] },
+    sample,
+  );
+  assert.equal(oobForMonth.category, 'out_of_budget');
+  assert.equal(oobForMonth.min_price, 6599);
+
+  const okForYear = classifyBudgetTarget(
+    { price: 6000, days_to_checkin: 10, period: 12, exclude_ids: [] },
+    sample,
+  );
+  assert.notEqual(okForYear.category, 'out_of_budget');
 });

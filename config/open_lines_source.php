@@ -102,6 +102,15 @@ return [
             ],
         ],
         [
+            'name' => 'Promo Cantonese',
+            'promo_value' => 4551,
+            'line_id' => 5,
+            'category_ids' => [0, 13],
+            'patterns' => [
+                '我想搵港島嘅房',
+            ],
+        ],
+        [
             'name' => 'Аквизишен WA Target',
             'source_id' => '32',
             'line_id' => 31,

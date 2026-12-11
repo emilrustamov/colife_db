@@ -98,11 +98,25 @@ class AdminMenu
                 'permission' => 'ol-bot.analytics',
             ],
             [
+                'key' => 'ol-bot-weekly',
+                'title' => 'Weekly',
+                'icon' => '📅',
+                'href' => '/ol-bot/analytics?tab=weekly',
+                'permission' => 'ol-bot.analytics',
+            ],
+            [
                 'key' => 'ol-bot-catalog',
                 'title' => 'Catalog',
                 'icon' => '🏠',
                 'href' => '/ol-bot/analytics?tab=catalog',
                 'permission' => 'ol-bot.catalog',
+            ],
+            [
+                'key' => 'ol-bot-quota',
+                'title' => 'AI quota',
+                'icon' => '⚡',
+                'href' => '/ol-bot/analytics?tab=quota',
+                'permission' => 'ol-bot.analytics',
             ],
             [
                 'key' => 'ol-bot-templates',

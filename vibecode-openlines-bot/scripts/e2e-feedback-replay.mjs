@@ -639,6 +639,7 @@ async function runScenario(item) {
       state.extras = state.extras || {};
       state.extras.crmWebhook = webhook;
       state.extras.botDbId = 1;
+      state.extras.portalId = 1;
       console.log(`[${item.scenario}] CRM deal #${dealId} (orig chat ${item.chatId} / fb ${item.feedbackId})`);
     } catch (err) {
       console.log(`[${item.scenario}] CRM createDeal failed (${err.message}) — continuing with local state`);

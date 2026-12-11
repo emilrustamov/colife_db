@@ -343,6 +343,7 @@ export function hydrateStateFromText(state, text, opts = {}) {
   const prevMoveIn = state.routingMoveInDate || state.savedMoveInDate || null;
 
   const botId = Number(state?.extras?.botDbId) || null;
+  const portalId = Number(state?.extras?.portalId) || null;
   const postponedFrom = opts.postponedFromDate
     || state.extras?.postponedFromDate
     || olBotConfig.postponedFromDate;
@@ -350,7 +351,7 @@ export function hydrateStateFromText(state, text, opts = {}) {
     ? opts.allowedScenarios
     : (Array.isArray(state.extras?.allowedScenarios) ? state.extras.allowedScenarios : null);
   const route = (name) => activateScenario(state, name, allowedScenarios);
-  const args = extractSearchArgs(text, botId);
+  const args = extractSearchArgs(text, botId, portalId);
   if (args.price != null && args.price > 0) state.budget = args.price;
   if (args.period != null && args.period > 0) state.period = args.period;
   if (Array.isArray(args.types) && args.types.length) {
@@ -424,7 +425,7 @@ export function hydrateStateFromText(state, text, opts = {}) {
       days_to_checkin: state.extras.days_to_checkin,
       move_in_date: state.routingMoveInDate,
       exclude_ids: state.excludeIds,
-    }, loadApartments(botId));
+    }, loadApartments(portalId));
     if (
       classified.category === 'out_of_budget'
       && canReplaceCategory(state.category, 'out_of_budget')

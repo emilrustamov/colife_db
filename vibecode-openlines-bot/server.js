@@ -45,7 +45,7 @@ async function startWorkerForBot(row) {
   );
   const allowedScenarios = await loadScenarioNames(row.id || null);
   await warmBotHandbooks(row.id || null);
-  await warmApartmentsCache(row.id || null);
+  await warmApartmentsCache(row.portal_id || null);
   const worker = createBotWorker({
     apiKey,
     botId: row.bitrix_bot_id,

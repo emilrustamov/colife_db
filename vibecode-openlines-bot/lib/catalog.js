@@ -207,7 +207,8 @@ async function fetchStorepart(source, referer) {
 }
 
 /** @type {Map<number, object[]>} */
-const apartmentsByBot = new Map();
+/** @type {Map<number, object[]>} */
+const apartmentsByPortal = new Map();
 
 /**
  * @param {object} row
@@ -245,24 +246,24 @@ function rowToApartment(row) {
 }
 
 /**
- * Replace in-memory catalog cache for a bot.
+ * Replace in-memory catalog cache for a portal.
  *
  * @param {object[]} apartments
- * @param {number|null|undefined} [botId]
+ * @param {number|null|undefined} [portalId]
  */
-export function setApartmentsCache(apartments, botId = null) {
-  const id = Number(botId) || 0;
-  apartmentsByBot.set(id, Array.isArray(apartments) ? apartments : []);
+export function setApartmentsCache(apartments, portalId = null) {
+  const id = Number(portalId) || 0;
+  apartmentsByPortal.set(id, Array.isArray(apartments) ? apartments : []);
 }
 
 /**
- * Load apartments from DB into memory for one bot (or all bots when botId omitted).
+ * Load apartments from DB into memory for one portal (or all portals when omitted).
  *
- * @param {number|null|undefined} [botId]
+ * @param {number|null|undefined} [portalId]
  * @returns {Promise<object[]>}
  */
-export async function warmApartmentsCache(botId = null) {
-  const id = botId != null ? Number(botId) : null;
+export async function warmApartmentsCache(portalId = null) {
+  const id = portalId != null ? Number(portalId) : null;
   try {
     if (!getPool()) {
       throw new Error('DB pool unavailable for catalog warm');
@@ -272,8 +273,8 @@ export async function warmApartmentsCache(botId = null) {
         `SELECT uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
                 rent_type, category, price_unit, price, price_variants_json, text_body
          FROM ol_bot_apartments
-         WHERE bot_id = :bot_id`,
-        { bot_id: id },
+         WHERE portal_id = :portal_id`,
+        { portal_id: id },
       );
       const list = Array.isArray(rows) ? rows.map(rowToApartment) : [];
       setApartmentsCache(list, id);
@@ -281,27 +282,24 @@ export async function warmApartmentsCache(botId = null) {
     }
 
     const rows = await query(
-      `SELECT bot_id, uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
+      `SELECT portal_id, uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
               rent_type, category, price_unit, price, price_variants_json, text_body
        FROM ol_bot_apartments`,
     );
     /** @type {Map<number, object[]>} */
     const grouped = new Map();
     for (const row of rows || []) {
-      const bot = Number(row.bot_id) || 1;
-      if (!grouped.has(bot)) grouped.set(bot, []);
-      grouped.get(bot).push(rowToApartment(row));
+      const portal = Number(row.portal_id) || 0;
+      if (!portal) continue;
+      if (!grouped.has(portal)) grouped.set(portal, []);
+      grouped.get(portal).push(rowToApartment(row));
     }
-    for (const [bot, list] of grouped.entries()) {
-      setApartmentsCache(list, bot);
+    for (const [portal, list] of grouped.entries()) {
+      setApartmentsCache(list, portal);
     }
-    if (!grouped.size) {
-      setApartmentsCache([], 1);
-      setApartmentsCache([], 2);
-    }
-    return id != null ? loadApartments(id) : [...apartmentsByBot.values()].flat();
+    return id != null ? loadApartments(id) : [...apartmentsByPortal.values()].flat();
   } catch (err) {
-    console.error('warmApartmentsCache failed', { botId: id, error: err?.message || err });
+    console.error('warmApartmentsCache failed', { portalId: id, error: err?.message || err });
     if (id != null) {
       setApartmentsCache([], id);
       return [];
@@ -322,9 +320,9 @@ export function catalogConfigForSource(catalogSource) {
 }
 
 /**
- * Refresh Tilda catalog (AE/HK) into the given bot scope only.
+ * Refresh Tilda catalog into the bot's portal scope (shared by all bots of that portal).
  *
- * @param {number} botId
+ * @param {number} botId bot that owns catalog_source setting
  * @returns {Promise<{ ok: boolean, count: number, path: string, updatedAt: string, error?: string, filters?: object }>}
  */
 export async function refreshCatalogFromApi(botId) {
@@ -339,6 +337,7 @@ export async function refreshCatalogFromApi(botId) {
     };
   }
   const updatedAt = new Date().toISOString();
+  let portalId = 0;
   try {
     const catalogSource = await getBotSetting(id, 'catalog_source', '');
     const config = catalogConfigForSource(catalogSource);
@@ -356,7 +355,7 @@ export async function refreshCatalogFromApi(botId) {
       'SELECT portal_id FROM ol_bot_bots WHERE id = :id LIMIT 1',
       { id },
     );
-    const portalId = Number(portalRows?.[0]?.portal_id || 0);
+    portalId = Number(portalRows?.[0]?.portal_id || 0);
     if (!portalId) {
       return {
         ok: false,
@@ -397,8 +396,8 @@ export async function refreshCatalogFromApi(botId) {
       }
     }
 
-    await syncApartmentsToDb(all, updatedAt, id, portalId);
-    setApartmentsCache(all, id);
+    await syncApartmentsToDb(all, updatedAt, portalId, id);
+    setApartmentsCache(all, portalId);
 
     return {
       ok: true,
@@ -408,10 +407,10 @@ export async function refreshCatalogFromApi(botId) {
       filters: summarizeFilters(filters),
     };
   } catch (err) {
-    console.error('refreshCatalogFromApi failed', { botId: id, error: err?.message || err });
+    console.error('refreshCatalogFromApi failed', { botId: id, portalId, error: err?.message || err });
     return {
       ok: false,
-      count: loadApartments(id).length,
+      count: loadApartments(portalId).length,
       path: 'ol_bot_apartments',
       updatedAt,
       error: err.message,
@@ -420,21 +419,20 @@ export async function refreshCatalogFromApi(botId) {
 }
 
 /**
- * Replace catalog rows for one bot.
+ * Replace catalog rows for one portal.
  *
  * @param {object[]} apartments
  * @param {string} updatedAt
- * @param {number} botId
  * @param {number} portalId
+ * @param {number|null|undefined} [syncedByBotId]
  * @returns {Promise<void>}
  */
-export async function syncApartmentsToDb(apartments, updatedAt, botId, portalId) {
-  const id = Number(botId);
+export async function syncApartmentsToDb(apartments, updatedAt, portalId, syncedByBotId = null) {
   const portal = Number(portalId);
-  if (!id) throw new Error('syncApartmentsToDb requires botId');
+  const botId = syncedByBotId != null ? Number(syncedByBotId) : null;
   if (!portal) throw new Error('syncApartmentsToDb requires portalId');
   if (!getPool()) throw new Error('DB pool unavailable for catalog sync');
-  await query('DELETE FROM ol_bot_apartments WHERE bot_id = :bot_id', { bot_id: id });
+  await query('DELETE FROM ol_bot_apartments WHERE portal_id = :portal_id', { portal_id: portal });
   for (const item of apartments) {
     await query(
       `INSERT INTO ol_bot_apartments
@@ -445,7 +443,7 @@ export async function syncApartmentsToDb(apartments, updatedAt, botId, portalId)
          :rent_type, :category, :price_unit, :price, :price_variants_json, :text_body, :synced_at)`,
       {
         portal_id: portal,
-        bot_id: id,
+        bot_id: botId && botId > 0 ? botId : null,
         uid: String(item.uid),
         source: String(item.source || ''),
         title: String(item.title || ''),
@@ -482,12 +480,12 @@ function summarizeFilters(filters) {
 }
 
 /**
- * In-memory catalog for a bot (warmed from DB on boot / refresh).
+ * In-memory catalog for a portal (warmed from DB on boot / refresh).
  *
- * @param {number|null|undefined} [botId]
+ * @param {number|null|undefined} [portalId]
  * @returns {object[]}
  */
-export function loadApartments(botId = null) {
-  const id = Number(botId) || 0;
-  return apartmentsByBot.get(id) || [];
+export function loadApartments(portalId = null) {
+  const id = Number(portalId) || 0;
+  return apartmentsByPortal.get(id) || [];
 }
