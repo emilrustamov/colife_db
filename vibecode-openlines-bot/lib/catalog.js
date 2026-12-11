@@ -1,36 +1,60 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { getPool, query } from './db.js';
+import { getBotSetting } from './settings.js';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-const DEFAULT_SOURCES = [
-  {
-    name: 'catalog',
-    storepartuid: '159370973241',
-    recid: '605208928',
-    rentType: 'R2R',
-    category: 'A',
-    priceUnit: 'month',
+const CATALOG_CONFIG = {
+  colife_ae: {
+    referer: 'https://colife.ae/catalog',
+    dedupeByUid: false,
+    sources: [
+      {
+        name: 'catalog',
+        storepartuid: '159370973241',
+        recid: '605208928',
+        rentType: 'R2R',
+        category: 'A',
+        priceUnit: 'month',
+      },
+      {
+        name: 'featured',
+        storepartuid: '569020387341',
+        recid: '838849572',
+        rentType: 'R2R',
+        category: 'A',
+        priceUnit: 'month',
+      },
+      {
+        name: 'longterm',
+        storepartuid: '102753062141',
+        recid: '724758034',
+        rentType: 'EJARI',
+        category: 'L',
+        priceUnit: 'year',
+      },
+    ],
   },
-  {
-    name: 'featured',
-    storepartuid: '569020387341',
-    recid: '838849572',
-    rentType: 'R2R',
-    category: 'A',
-    priceUnit: 'month',
+  colife_hk: {
+    referer: 'https://colife.hk/catalog',
+    dedupeByUid: true,
+    sources: [
+      {
+        name: 'catalog',
+        storepartuid: '902357546562',
+        recid: '2368274621',
+        rentType: 'R2R',
+        category: 'A',
+        priceUnit: 'month',
+      },
+      {
+        name: 'promo',
+        storepartuid: '998038101362',
+        recid: '2381779731',
+        rentType: 'R2R',
+        category: 'A',
+        priceUnit: 'month',
+      },
+    ],
   },
-  {
-    name: 'longterm',
-    storepartuid: '102753062141',
-    recid: '724758034',
-    rentType: 'EJARI',
-    category: 'L',
-    priceUnit: 'year',
-  },
-];
+};
 
 /**
  * @param {string} html
@@ -152,9 +176,10 @@ function normalizeProduct(product, source) {
 
 /**
  * @param {object} source
+ * @param {string} referer
  * @returns {Promise<object[]>}
  */
-async function fetchStorepart(source) {
+async function fetchStorepart(source, referer) {
   const items = [];
   for (let slice = 1; slice <= 30; slice += 1) {
     const url =
@@ -164,7 +189,7 @@ async function fetchStorepart(source) {
     const res = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 ColifeAIBot/1.0',
-        Referer: 'https://colife.ae/catalog',
+        Referer: referer,
       },
     });
     if (!res.ok) {
@@ -181,17 +206,8 @@ async function fetchStorepart(source) {
   return items;
 }
 
-/** @type {object[]|null} */
-let apartmentsCache = null;
-
-/**
- * Optional JSON backup path (debug / cold fallback only).
- *
- * @returns {string}
- */
-export function catalogJsonPath() {
-  return process.env.CATALOG_JSON_PATH || path.join(ROOT, 'data', 'state', 'catalog.json');
-}
+/** @type {Map<number, object[]>} */
+const apartmentsByBot = new Map();
 
 /**
  * @param {object} row
@@ -229,95 +245,160 @@ function rowToApartment(row) {
 }
 
 /**
- * Replace in-memory catalog cache.
+ * Replace in-memory catalog cache for a bot.
  *
  * @param {object[]} apartments
+ * @param {number|null|undefined} [botId]
  */
-export function setApartmentsCache(apartments) {
-  apartmentsCache = Array.isArray(apartments) ? apartments : [];
+export function setApartmentsCache(apartments, botId = null) {
+  const id = Number(botId) || 0;
+  apartmentsByBot.set(id, Array.isArray(apartments) ? apartments : []);
 }
 
 /**
- * Load apartments from DB into memory. Falls back to JSON backup if DB empty/unavailable.
+ * Load apartments from DB into memory for one bot (or all bots when botId omitted).
  *
+ * @param {number|null|undefined} [botId]
  * @returns {Promise<object[]>}
  */
-export async function warmApartmentsCache() {
+export async function warmApartmentsCache(botId = null) {
+  const id = botId != null ? Number(botId) : null;
   try {
-    if (getPool()) {
+    if (!getPool()) {
+      throw new Error('DB pool unavailable for catalog warm');
+    }
+    if (id != null && id > 0) {
       const rows = await query(
         `SELECT uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
                 rent_type, category, price_unit, price, price_variants_json, text_body
-         FROM ol_bot_apartments`,
+         FROM ol_bot_apartments
+         WHERE bot_id = :bot_id`,
+        { bot_id: id },
       );
-      if (Array.isArray(rows) && rows.length) {
-        setApartmentsCache(rows.map(rowToApartment));
-        return apartmentsCache;
-      }
+      const list = Array.isArray(rows) ? rows.map(rowToApartment) : [];
+      setApartmentsCache(list, id);
+      return list;
     }
-  } catch {
-    // fall through to JSON
-  }
-  try {
-    const raw = fs.readFileSync(catalogJsonPath(), 'utf8');
-    const data = JSON.parse(raw);
-    const list = Array.isArray(data.apartments) ? data.apartments : [];
-    setApartmentsCache(list);
-    return apartmentsCache;
-  } catch {
-    setApartmentsCache([]);
-    return apartmentsCache;
+
+    const rows = await query(
+      `SELECT bot_id, uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
+              rent_type, category, price_unit, price, price_variants_json, text_body
+       FROM ol_bot_apartments`,
+    );
+    /** @type {Map<number, object[]>} */
+    const grouped = new Map();
+    for (const row of rows || []) {
+      const bot = Number(row.bot_id) || 1;
+      if (!grouped.has(bot)) grouped.set(bot, []);
+      grouped.get(bot).push(rowToApartment(row));
+    }
+    for (const [bot, list] of grouped.entries()) {
+      setApartmentsCache(list, bot);
+    }
+    if (!grouped.size) {
+      setApartmentsCache([], 1);
+      setApartmentsCache([], 2);
+    }
+    return id != null ? loadApartments(id) : [...apartmentsByBot.values()].flat();
+  } catch (err) {
+    console.error('warmApartmentsCache failed', { botId: id, error: err?.message || err });
+    if (id != null) {
+      setApartmentsCache([], id);
+      return [];
+    }
+    throw err;
   }
 }
 
 /**
+ * Resolve Tilda sources for a catalog_source setting.
+ *
+ * @param {string} catalogSource
+ * @returns {{ referer: string, dedupeByUid: boolean, sources: object[] }|null}
+ */
+export function catalogConfigForSource(catalogSource) {
+  const key = String(catalogSource || '').trim();
+  return CATALOG_CONFIG[key] || null;
+}
+
+/**
+ * Refresh Tilda catalog (AE/HK) into the given bot scope only.
+ *
+ * @param {number} botId
  * @returns {Promise<{ ok: boolean, count: number, path: string, updatedAt: string, error?: string, filters?: object }>}
  */
-export async function refreshCatalogFromApi() {
+export async function refreshCatalogFromApi(botId) {
+  const id = Number(botId);
+  if (!id) {
+    return {
+      ok: false,
+      count: 0,
+      path: 'ol_bot_apartments',
+      updatedAt: new Date().toISOString(),
+      error: 'bot_id_required',
+    };
+  }
   const updatedAt = new Date().toISOString();
-  const jsonPath = catalogJsonPath();
   try {
-    const sources = DEFAULT_SOURCES;
+    const catalogSource = await getBotSetting(id, 'catalog_source', '');
+    const config = catalogConfigForSource(catalogSource);
+    if (!config) {
+      return {
+        ok: false,
+        count: 0,
+        path: 'ol_bot_apartments',
+        updatedAt,
+        error: `unsupported_catalog_source:${catalogSource || 'empty'}`,
+      };
+    }
+
+    const portalRows = await query(
+      'SELECT portal_id FROM ol_bot_bots WHERE id = :id LIMIT 1',
+      { id },
+    );
+    const portalId = Number(portalRows?.[0]?.portal_id || 0);
+    if (!portalId) {
+      return {
+        ok: false,
+        count: 0,
+        path: 'ol_bot_apartments',
+        updatedAt,
+        error: 'bot_portal_id_required',
+      };
+    }
+
     const all = [];
     const seen = new Set();
     let filters = null;
-    for (const source of sources) {
-      const items = await fetchStorepart(source);
+    for (const source of config.sources) {
+      const items = await fetchStorepart(source, config.referer);
       for (const item of items) {
-        const key = `${item.source}:${item.uid}`;
+        const key = config.dedupeByUid ? String(item.uid) : `${item.source}:${item.uid}`;
         if (seen.has(key)) continue;
         seen.add(key);
         all.push(item);
       }
     }
 
-    const filterRes = await fetch(
-      `https://store.tildaapi.com/api/getproductslist/?storepartuid=159370973241&recid=605208928&slice=1&getparts=true&getoptions=true`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 ColifeAIBot/1.0',
-          Referer: 'https://colife.ae/catalog',
+    const primary = config.sources[0];
+    if (primary) {
+      const filterRes = await fetch(
+        `https://store.tildaapi.com/api/getproductslist/?storepartuid=${primary.storepartuid}&recid=${primary.recid}&slice=1&getparts=true&getoptions=true`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 ColifeAIBot/1.0',
+            Referer: config.referer,
+          },
         },
-      },
-    );
-    if (filterRes.ok) {
-      const filterData = await filterRes.json();
-      filters = filterData.filters || null;
-    }
-
-    await syncApartmentsToDb(all, updatedAt);
-    setApartmentsCache(all);
-
-    try {
-      fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
-      fs.writeFileSync(
-        jsonPath,
-        JSON.stringify({ updatedAt, count: all.length, filters, apartments: all }),
-        'utf8',
       );
-    } catch {
-      // JSON backup optional
+      if (filterRes.ok) {
+        const filterData = await filterRes.json();
+        filters = filterData.filters || null;
+      }
     }
+
+    await syncApartmentsToDb(all, updatedAt, id, portalId);
+    setApartmentsCache(all, id);
 
     return {
       ok: true,
@@ -327,9 +408,10 @@ export async function refreshCatalogFromApi() {
       filters: summarizeFilters(filters),
     };
   } catch (err) {
+    console.error('refreshCatalogFromApi failed', { botId: id, error: err?.message || err });
     return {
       ok: false,
-      count: apartmentsCache?.length || 0,
+      count: loadApartments(id).length,
       path: 'ol_bot_apartments',
       updatedAt,
       error: err.message,
@@ -338,22 +420,32 @@ export async function refreshCatalogFromApi() {
 }
 
 /**
+ * Replace catalog rows for one bot.
+ *
  * @param {object[]} apartments
  * @param {string} updatedAt
+ * @param {number} botId
+ * @param {number} portalId
  * @returns {Promise<void>}
  */
-export async function syncApartmentsToDb(apartments, updatedAt) {
-  if (!getPool()) return;
-  await query('DELETE FROM ol_bot_apartments');
+export async function syncApartmentsToDb(apartments, updatedAt, botId, portalId) {
+  const id = Number(botId);
+  const portal = Number(portalId);
+  if (!id) throw new Error('syncApartmentsToDb requires botId');
+  if (!portal) throw new Error('syncApartmentsToDb requires portalId');
+  if (!getPool()) throw new Error('DB pool unavailable for catalog sync');
+  await query('DELETE FROM ol_bot_apartments WHERE bot_id = :bot_id', { bot_id: id });
   for (const item of apartments) {
     await query(
       `INSERT INTO ol_bot_apartments
-        (uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
+        (portal_id, bot_id, uid, source, title, sku, unit_number, link, area, type, capacity, available_from,
          rent_type, category, price_unit, price, price_variants_json, text_body, synced_at)
        VALUES
-        (:uid, :source, :title, :sku, :unit_number, :link, :area, :type, :capacity, :available_from,
+        (:portal_id, :bot_id, :uid, :source, :title, :sku, :unit_number, :link, :area, :type, :capacity, :available_from,
          :rent_type, :category, :price_unit, :price, :price_variants_json, :text_body, :synced_at)`,
       {
+        portal_id: portal,
+        bot_id: id,
         uid: String(item.uid),
         source: String(item.source || ''),
         title: String(item.title || ''),
@@ -390,10 +482,12 @@ function summarizeFilters(filters) {
 }
 
 /**
- * In-memory catalog (warmed from DB on boot / refresh).
+ * In-memory catalog for a bot (warmed from DB on boot / refresh).
  *
+ * @param {number|null|undefined} [botId]
  * @returns {object[]}
  */
-export function loadApartments() {
-  return apartmentsCache || [];
+export function loadApartments(botId = null) {
+  const id = Number(botId) || 0;
+  return apartmentsByBot.get(id) || [];
 }

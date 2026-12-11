@@ -1,51 +1,88 @@
 import olBotConfig from '../config/ol-bot.js';
 import { loadCrmHandbook } from './handbook.js';
 import { enrichStateForLeave } from './scenarios.js';
+import { getBotSetting, getBotSettingJson } from './settings.js';
 
-const crmBook = loadCrmHandbook();
-const CATEGORY_LABEL = crmBook.category;
-const STATUS_LABEL = crmBook.chatStatus;
-const APARTMENT_LABEL = crmBook.apartmentType;
-const RESIDENTS_LABEL = crmBook.residents;
-const STAY_LABEL = crmBook.stayDuration;
-const PLANNING_LABEL = crmBook.planningToMove;
+/** @type {Map<string, Map<string, string>>} */
+const enumCache = new Map();
 
-const FIELD = {
-  category: 'UF_CRM_1763647077',
-  chatStatus: 'UF_CRM_OL_BOT_CHAT_STATUS',
-  apartmentType: 'UF_CRM_1692861855',
-  residents: 'UF_CRM_1692862136',
-  stayDuration: 'UF_CRM_1769420060313',
-  planningToMove: 'UF_CRM_1692862111',
-  budget: 'UF_CRM_1692861971',
-  moveInDate: 'UF_CRM_OL_BOT_MOVE_IN_DATE',
-};
+/**
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {number|null}
+ */
+function botDbIdOf(state) {
+  const id = Number(state?.extras?.botDbId);
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
 
-/** @type {Map<string, Map<string, string>>|null} */
-let enumCache = null;
+/**
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {Promise<string>}
+ */
+async function resolveWebhook(state) {
+  const botId = botDbIdOf(state);
+  const fromState = String(state?.extras?.crmWebhook || '').trim();
+  if (fromState) return fromState.replace(/\/+$/, '');
+  if (botId) {
+    const fromSettings = String(await getBotSetting(botId, 'crm_webhook', '')).trim();
+    if (fromSettings) return fromSettings.replace(/\/+$/, '');
+  }
+  const fromEnv = String(process.env.CRM_WEBHOOK || '').trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, '');
+  return '';
+}
+
+/**
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {Promise<Record<string, string>>}
+ */
+async function resolveFields(state) {
+  const botId = botDbIdOf(state);
+  const mapping = botId ? await getBotSettingJson(botId, 'field_mapping', null) : null;
+  const uf = mapping && typeof mapping === 'object' ? mapping.crm_uf : null;
+  if (uf && typeof uf === 'object') {
+    return {
+      category: String(uf.category || ''),
+      chatStatus: String(uf.chatStatus || ''),
+      apartmentType: String(uf.apartmentType || ''),
+      residents: String(uf.residents || ''),
+      stayDuration: String(uf.stayDuration || ''),
+      planningToMove: String(uf.planningToMove || ''),
+      budget: String(uf.budget || ''),
+      moveInDate: String(uf.moveInDate || ''),
+    };
+  }
+  throw new Error(`field_mapping.crm_uf missing for bot_id=${botId || 0}`);
+}
 
 /**
  * @returns {boolean}
  */
 export function crmEnabled() {
-  return Boolean(String(process.env.CRM_WEBHOOK || '').trim())
-    && String(process.env.CRM_ENABLED || '1') !== '0';
+  return String(process.env.CRM_ENABLED || '1') !== '0';
 }
 
 /**
- * @returns {string}
+ * Whether CRM writes are allowed for this dialog (sandbox / per-bot flag).
+ *
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {boolean}
  */
-function webhookBase() {
-  return String(process.env.CRM_WEBHOOK || '').replace(/\/+$/, '');
+export function crmWritesAllowed(state) {
+  if (state?.extras?.sandbox) return false;
+  if (state?.extras?.crmEnabled === false) return false;
+  if (!crmEnabled()) return false;
+  return true;
 }
 
 /**
  * @param {string} method
  * @param {object} [params]
+ * @param {string} webhookBase
  * @returns {Promise<any>}
  */
-export async function bitrixCall(method, params = {}) {
-  const base = webhookBase();
+export async function bitrixCall(method, params = {}, webhookBase = '') {
+  const base = String(webhookBase || '').replace(/\/+$/, '');
   if (!base) throw new Error('CRM_WEBHOOK empty');
   const res = await fetch(`${base}/${method}`, {
     method: 'POST',
@@ -64,40 +101,43 @@ export async function bitrixCall(method, params = {}) {
 
 /**
  * @param {string} fieldName
+ * @param {string} webhookBase
  * @returns {Promise<Map<string, string>>}
  */
-async function enumMap(fieldName) {
-  if (!enumCache) enumCache = new Map();
-  if (enumCache.has(fieldName)) return enumCache.get(fieldName);
-  const list = (await bitrixCall('crm.deal.userfield.list', {})) || [];
+async function enumMap(fieldName, webhookBase) {
+  const cacheKey = `${webhookBase}::${fieldName}`;
+  if (enumCache.has(cacheKey)) return enumCache.get(cacheKey);
+  const list = (await bitrixCall('crm.deal.userfield.list', {}, webhookBase)) || [];
   const field = list.find((row) => row.FIELD_NAME === fieldName);
   /** @type {Map<string, string>} */
   const map = new Map();
   for (const item of field?.LIST || []) {
     map.set(String(item.VALUE || '').trim().toLowerCase(), String(item.ID));
   }
-  enumCache.set(fieldName, map);
+  enumCache.set(cacheKey, map);
   return map;
 }
 
 /**
  * @param {string} fieldName
  * @param {string} label
+ * @param {string} webhookBase
  * @returns {Promise<string|null>}
  */
-async function enumId(fieldName, label) {
-  if (!label) return null;
-  const map = await enumMap(fieldName);
+async function enumId(fieldName, label, webhookBase) {
+  if (!label || !fieldName) return null;
+  const map = await enumMap(fieldName, webhookBase);
   return map.get(String(label).trim().toLowerCase()) || null;
 }
 
 /**
  * @param {number} budget
+ * @param {number|null|undefined} [botId]
  * @returns {string}
  */
-export function budgetToLabel(budget) {
+export function budgetToLabel(budget, botId = null) {
   const n = Number(budget);
-  const book = loadCrmHandbook();
+  const book = loadCrmHandbook(botId);
   if (!Number.isFinite(n) || n <= 0) return book.budgetUnknownLabel;
   if (n >= olBotConfig.classify.unlimitedBudget) return book.budgetUnlimitedLabel;
   for (const [from, to, label] of book.budgetRanges) {
@@ -128,25 +168,27 @@ function dealTitle(preferred) {
 }
 
 /**
+ * @param {string} webhookBase
  * @param {string} [title]
  * @returns {Promise<string>}
  */
-export async function createDeal(title) {
+export async function createDeal(webhookBase, title) {
   const id = await bitrixCall('crm.deal.add', {
     fields: {
       TITLE: dealTitle(title),
       COMMENTS: 'Created by OL Bot CRM bridge',
     },
-  });
+  }, webhookBase);
   return String(id);
 }
 
 /**
  * @param {string|number} dealId
+ * @param {string} webhookBase
  * @returns {Promise<object>}
  */
-export async function getDeal(dealId) {
-  return bitrixCall('crm.deal.get', { id: dealId });
+export async function getDeal(dealId, webhookBase) {
+  return bitrixCall('crm.deal.get', { id: dealId }, webhookBase);
 }
 
 /**
@@ -155,9 +197,11 @@ export async function getDeal(dealId) {
  * @returns {Promise<string|null>}
  */
 export async function ensureDeal(state, title) {
-  if (!crmEnabled()) return state.dealId || null;
+  if (!crmWritesAllowed(state)) return state.dealId || null;
   if (state.dealId) return String(state.dealId);
-  const id = await createDeal(title);
+  const webhook = await resolveWebhook(state);
+  if (!webhook) throw new Error('CRM webhook missing');
+  const id = await createDeal(webhook, title);
   state.dealId = id;
   return id;
 }
@@ -165,9 +209,10 @@ export async function ensureDeal(state, title) {
 /**
  * @param {string|number} dealId
  * @param {Record<string, any>} fields
+ * @param {string} webhookBase
  * @returns {Promise<object>}
  */
-export async function updateDealFields(dealId, fields) {
+export async function updateDealFields(dealId, fields, webhookBase) {
   const clean = {};
   for (const [k, v] of Object.entries(fields || {})) {
     if (v == null || v === '') continue;
@@ -176,7 +221,7 @@ export async function updateDealFields(dealId, fields) {
   if (!Object.keys(clean).length) {
     return { ok: true, skipped: true, dealId: String(dealId) };
   }
-  await bitrixCall('crm.deal.update', { id: dealId, fields: clean });
+  await bitrixCall('crm.deal.update', { id: dealId, fields: clean }, webhookBase);
   return { ok: true, dealId: String(dealId), fields: clean };
 }
 
@@ -186,12 +231,15 @@ export async function updateDealFields(dealId, fields) {
  * @returns {Promise<object>}
  */
 export async function writeCategory(state, category) {
-  if (!crmEnabled()) return { ok: true, stub: true };
+  if (!crmWritesAllowed(state)) return { ok: true, stub: true };
+  const webhook = await resolveWebhook(state);
+  const fields = await resolveFields(state);
+  const book = loadCrmHandbook(botDbIdOf(state));
   const dealId = await ensureDeal(state, `OL Bot qualify ${category || ''}`.trim());
-  const label = CATEGORY_LABEL[category] || category;
-  const id = await enumId(FIELD.category, label);
+  const label = book.category?.[category] || category;
+  const id = await enumId(fields.category, label, webhook);
   if (!id) return { ok: false, error: `unknown_category:${category}`, dealId };
-  const result = await updateDealFields(dealId, { [FIELD.category]: id });
+  const result = await updateDealFields(dealId, { [fields.category]: id }, webhook);
   state.extras.lastCrmWrite = { at: new Date().toISOString(), kind: 'qualify_lead', ...result, label };
   return { ...result, stub: false, label };
 }
@@ -202,12 +250,15 @@ export async function writeCategory(state, category) {
  * @returns {Promise<object>}
  */
 export async function writeChatStatus(state, status) {
-  if (!crmEnabled()) return { ok: true, stub: true };
+  if (!crmWritesAllowed(state)) return { ok: true, stub: true };
+  const webhook = await resolveWebhook(state);
+  const fields = await resolveFields(state);
+  const book = loadCrmHandbook(botDbIdOf(state));
   const dealId = await ensureDeal(state, `OL Bot status ${status || ''}`.trim());
-  const label = STATUS_LABEL[status] || status;
-  const id = await enumId(FIELD.chatStatus, label);
+  const label = book.chatStatus?.[status] || status;
+  const id = await enumId(fields.chatStatus, label, webhook);
   if (!id) return { ok: false, error: `unknown_status:${status}`, dealId };
-  const result = await updateDealFields(dealId, { [FIELD.chatStatus]: id });
+  const result = await updateDealFields(dealId, { [fields.chatStatus]: id }, webhook);
   state.extras.lastCrmWrite = { at: new Date().toISOString(), kind: 'chat_status', ...result, label };
   return { ...result, stub: false, label };
 }
@@ -218,11 +269,13 @@ export async function writeChatStatus(state, status) {
  * @returns {Promise<object>}
  */
 export async function writeMoveInDate(state, moveInDateDdMmYyyy) {
-  if (!crmEnabled()) return { ok: true, stub: true };
+  if (!crmWritesAllowed(state)) return { ok: true, stub: true };
+  const webhook = await resolveWebhook(state);
+  const fields = await resolveFields(state);
   const dealId = await ensureDeal(state, 'OL Bot move-in');
   const bitrixDate = toBitrixDate(moveInDateDdMmYyyy);
   if (!bitrixDate) return { ok: false, error: 'bad_date', dealId };
-  const result = await updateDealFields(dealId, { [FIELD.moveInDate]: bitrixDate });
+  const result = await updateDealFields(dealId, { [fields.moveInDate]: bitrixDate }, webhook);
   state.extras.lastCrmWrite = { at: new Date().toISOString(), kind: 'move_in_date', ...result, date: bitrixDate };
   return { ...result, stub: false, date: bitrixDate };
 }
@@ -233,43 +286,67 @@ export async function writeMoveInDate(state, moveInDateDdMmYyyy) {
  */
 export async function writeLeaveSnapshot(state) {
   enrichStateForLeave(state);
-  if (!crmEnabled()) return { ok: true, stub: true };
+  if (!crmWritesAllowed(state)) return { ok: true, stub: true };
+  const webhook = await resolveWebhook(state);
+  const fieldsMap = await resolveFields(state);
+  const botId = botDbIdOf(state);
+  const book = loadCrmHandbook(botId);
   const dealId = await ensureDeal(state, 'OL Bot leave');
   /** @type {Record<string, any>} */
   const fields = {};
 
   const apartmentType = state.apartmentType;
   if (apartmentType) {
-    const id = await enumId(FIELD.apartmentType, APARTMENT_LABEL[apartmentType] || apartmentType);
-    if (id) fields[FIELD.apartmentType] = id;
+    const id = await enumId(
+      fieldsMap.apartmentType,
+      book.apartmentType?.[apartmentType] || apartmentType,
+      webhook,
+    );
+    if (id) fields[fieldsMap.apartmentType] = id;
   }
   if (state.residents) {
-    const id = await enumId(FIELD.residents, RESIDENTS_LABEL[state.residents] || state.residents);
-    if (id) fields[FIELD.residents] = id;
+    const id = await enumId(
+      fieldsMap.residents,
+      book.residents?.[state.residents] || state.residents,
+      webhook,
+    );
+    if (id) fields[fieldsMap.residents] = id;
   }
   if (state.stayDuration) {
-    const id = await enumId(FIELD.stayDuration, STAY_LABEL[state.stayDuration] || state.stayDuration);
-    if (id) fields[FIELD.stayDuration] = id;
+    const id = await enumId(
+      fieldsMap.stayDuration,
+      book.stayDuration?.[state.stayDuration] || state.stayDuration,
+      webhook,
+    );
+    if (id) fields[fieldsMap.stayDuration] = id;
   }
   if (state.planningToMove) {
-    const id = await enumId(FIELD.planningToMove, PLANNING_LABEL[state.planningToMove] || state.planningToMove);
-    if (id) fields[FIELD.planningToMove] = id;
+    const id = await enumId(
+      fieldsMap.planningToMove,
+      book.planningToMove?.[state.planningToMove] || state.planningToMove,
+      webhook,
+    );
+    if (id) fields[fieldsMap.planningToMove] = id;
   }
   if (state.budget != null) {
-    const id = await enumId(FIELD.budget, budgetToLabel(state.budget));
-    if (id) fields[FIELD.budget] = id;
+    const id = await enumId(fieldsMap.budget, budgetToLabel(state.budget, botId), webhook);
+    if (id) fields[fieldsMap.budget] = id;
   }
   if (state.category) {
-    const id = await enumId(FIELD.category, CATEGORY_LABEL[state.category] || state.category);
-    if (id) fields[FIELD.category] = id;
+    const id = await enumId(
+      fieldsMap.category,
+      book.category?.[state.category] || state.category,
+      webhook,
+    );
+    if (id) fields[fieldsMap.category] = id;
   }
   const moveIn = state.savedMoveInDate || state.routingMoveInDate;
   if (moveIn) {
     const d = toBitrixDate(moveIn);
-    if (d) fields[FIELD.moveInDate] = d;
+    if (d) fields[fieldsMap.moveInDate] = d;
   }
 
-  const result = await updateDealFields(dealId, fields);
+  const result = await updateDealFields(dealId, fields, webhook);
   state.extras.lastCrmWrite = { at: new Date().toISOString(), kind: 'leave_chat', ...result };
   state.extras.leaveCrmWritten = true;
   return { ...result, stub: false };
@@ -279,9 +356,12 @@ export async function writeLeaveSnapshot(state) {
  * Resolve enum labels from deal field values for asserts.
  *
  * @param {object} deal
+ * @param {import('./state.js').DialogState|null|undefined} [state]
  * @returns {Promise<object>}
  */
-export async function readDealOlFields(deal) {
+export async function readDealOlFields(deal, state = null) {
+  const webhook = await resolveWebhook(state);
+  const fieldsMap = await resolveFields(state);
   const out = {
     dealId: String(deal?.ID || ''),
     category: null,
@@ -291,21 +371,21 @@ export async function readDealOlFields(deal) {
     stayDuration: null,
     planningToMove: null,
     budget: null,
-    moveInDate: deal?.[FIELD.moveInDate] || null,
+    moveInDate: deal?.[fieldsMap.moveInDate] || null,
   };
   const pairs = [
-    ['category', FIELD.category],
-    ['chatStatus', FIELD.chatStatus],
-    ['apartmentType', FIELD.apartmentType],
-    ['residents', FIELD.residents],
-    ['stayDuration', FIELD.stayDuration],
-    ['planningToMove', FIELD.planningToMove],
-    ['budget', FIELD.budget],
+    ['category', fieldsMap.category],
+    ['chatStatus', fieldsMap.chatStatus],
+    ['apartmentType', fieldsMap.apartmentType],
+    ['residents', fieldsMap.residents],
+    ['stayDuration', fieldsMap.stayDuration],
+    ['planningToMove', fieldsMap.planningToMove],
+    ['budget', fieldsMap.budget],
   ];
   for (const [key, fieldName] of pairs) {
     const raw = deal?.[fieldName];
     if (raw == null || raw === '') continue;
-    const map = await enumMap(fieldName);
+    const map = await enumMap(fieldName, webhook);
     for (const [label, id] of map.entries()) {
       if (String(id) === String(raw)) {
         out[key] = label;
@@ -315,4 +395,3 @@ export async function readDealOlFields(deal) {
   }
   return out;
 }
-

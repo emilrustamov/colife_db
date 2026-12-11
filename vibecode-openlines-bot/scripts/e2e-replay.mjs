@@ -338,8 +338,12 @@ async function runScenario(item) {
 
   let dealId = null;
   if (crmEnabled()) {
-    dealId = await createDeal('Test AI');
+    const webhook = String(process.env.CRM_WEBHOOK || '').replace(/\/+$/, '');
+    dealId = await createDeal(webhook, 'Test AI');
     state.dealId = dealId;
+    state.extras = state.extras || {};
+    state.extras.crmWebhook = webhook;
+    state.extras.botDbId = 1;
     console.log(`[${item.scenario}] CRM deal #${dealId}`);
   }
 
@@ -377,8 +381,9 @@ async function runScenario(item) {
   if (item.crmExpect) {
     if (crmEnabled() && state.dealId) {
       try {
-        const deal = await getDeal(state.dealId);
-        dealFields = await readDealOlFields(deal);
+        const webhook = String(process.env.CRM_WEBHOOK || '').replace(/\/+$/, '');
+        const deal = await getDeal(state.dealId, webhook);
+        dealFields = await readDealOlFields(deal, state);
         console.log(`[${item.scenario}] CRM fields:`, JSON.stringify(dealFields));
       } catch (err) {
         console.log(`[${item.scenario}] CRM get failed: ${err.message}`);

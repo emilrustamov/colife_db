@@ -10,6 +10,8 @@ class OlBotTemplateVersion extends Model
     protected $table = 'ol_bot_template_versions';
 
     protected $fillable = [
+        'portal_id',
+        'bot_id',
         'template_key',
         'kind',
         'body',
@@ -23,6 +25,14 @@ class OlBotTemplateVersion extends Model
         return [
             'is_active' => 'boolean',
         ];
+    }
+
+    /**
+     * Owning bot.
+     */
+    public function bot(): BelongsTo
+    {
+        return $this->belongsTo(OlBotBot::class, 'bot_id');
     }
 
     /**

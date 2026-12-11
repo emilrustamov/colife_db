@@ -8,6 +8,7 @@ use App\Models\OlBotChat;
 use App\Models\OlBotMessage;
 use App\Services\OlBotAlaioQuota;
 use App\Services\OlBotAnalytics;
+use App\Support\OlBotContext;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -19,6 +20,7 @@ class AnalyticsController extends Controller
      */
     public function index(Request $request, OlBotAnalytics $analytics, OlBotAlaioQuota $alaioQuota): Response
     {
+        $bot = OlBotContext::current($request);
         $tab = $request->string('tab')->toString() ?: 'chats';
         if (! in_array($tab, ['chats', 'weekly', 'catalog', 'quota'], true)) {
             $tab = 'chats';
@@ -38,14 +40,14 @@ class AnalyticsController extends Controller
         $localUsage = null;
 
         if ($tab === 'chats') {
-            $chats = $analytics->chats($page, 50, $q);
+            $chats = $analytics->chats((int) $bot->id, $page, 50, $q);
         } elseif ($tab === 'weekly') {
-            $weekly = $analytics->weeklySummary();
+            $weekly = $analytics->weeklySummary((int) $bot->id);
         } elseif ($tab === 'catalog') {
-            $apartments = $analytics->apartments($page, 50, $q);
+            $apartments = $analytics->apartments((int) $bot->id, $page, 50, $q);
         } else {
-            $quotaReport = $alaioQuota->report($period);
-            $localUsage = $analytics->localUsage($period);
+            $quotaReport = $alaioQuota->report((int) $bot->id, $period);
+            $localUsage = $analytics->localUsage((int) $bot->id, $period);
         }
 
         return Inertia::render('OlBot/Analytics', [
@@ -59,18 +61,25 @@ class AnalyticsController extends Controller
             'apartments' => $apartments['data'],
             'apartmentsTotal' => $apartments['total'],
             'catalogSyncedAt' => $apartments['synced_at'],
-            'catalogCount' => OlBotApartment::query()->count(),
+            'catalogCount' => OlBotApartment::query()->where('bot_id', $bot->id)->count(),
             'quotaReport' => $quotaReport,
             'localUsage' => $localUsage,
+            'currentBot' => $bot->toSwitcherArray(),
+            'bots' => OlBotContext::switcherList(),
         ]);
     }
 
     /**
      * Single chat transcript.
      */
-    public function show(string $chatId): Response
+    public function show(Request $request, string $chatId): Response
     {
-        $chat = OlBotChat::query()->where('chat_id', $chatId)->firstOrFail();
+        $bot = OlBotContext::current($request);
+        $chat = OlBotChat::query()
+            ->where('chat_id', $chatId)
+            ->where('bot_id', $bot->id)
+            ->where('is_sandbox', false)
+            ->firstOrFail();
         $messages = OlBotMessage::query()
             ->where('chat_id', $chatId)
             ->orderBy('id')
@@ -82,6 +91,8 @@ class AnalyticsController extends Controller
                 'open_line_url' => $chat->openLineUrl(),
             ]),
             'messages' => $messages,
+            'currentBot' => $bot->toSwitcherArray(),
+            'bots' => OlBotContext::switcherList(),
         ]);
     }
 }

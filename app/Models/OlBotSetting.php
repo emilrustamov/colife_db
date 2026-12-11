@@ -9,31 +9,31 @@ class OlBotSetting extends Model
 {
     protected $table = 'ol_bot_settings';
 
-    protected $primaryKey = 'key';
-
-    public $incrementing = false;
-
-    protected $keyType = 'string';
-
     protected $fillable = [
+        'portal_id',
+        'bot_id',
         'key',
         'value',
     ];
 
     /**
+     * @param  int  $botId
      * @param  string  $key
      * @param  string|null  $default
      */
-    public static function getValue(string $key, ?string $default = null): ?string
+    public static function getValue(int $botId, string $key, ?string $default = null): ?string
     {
-        $cacheKey = self::cacheKey($key);
+        $cacheKey = self::cacheKey($botId, $key);
         if (Cache::has($cacheKey)) {
             $cached = Cache::get($cacheKey);
 
             return (is_string($cached) && $cached !== '') ? $cached : $default;
         }
 
-        $value = static::query()->where('key', $key)->value('value');
+        $value = static::query()
+            ->where('bot_id', $botId)
+            ->where('key', $key)
+            ->value('value');
         $resolved = (is_string($value) && $value !== '') ? $value : $default;
         Cache::put($cacheKey, $resolved, 30);
 
@@ -41,20 +41,35 @@ class OlBotSetting extends Model
     }
 
     /**
+     * @param  int  $botId
      * @param  string  $key
      * @param  string|null  $value
      */
-    public static function setValue(string $key, ?string $value): void
+    public static function setValue(int $botId, string $key, ?string $value): void
     {
+        $portalId = (int) OlBotBot::query()->whereKey($botId)->value('portal_id');
+        if ($portalId <= 0) {
+            throw new \RuntimeException('OL bot portal_id required for settings: '.$botId);
+        }
+
         static::query()->updateOrInsert(
-            ['key' => $key],
-            ['value' => $value, 'updated_at' => now(), 'created_at' => now()],
+            ['bot_id' => $botId, 'key' => $key],
+            [
+                'portal_id' => $portalId,
+                'value' => $value,
+                'updated_at' => now(),
+                'created_at' => now(),
+            ],
         );
-        Cache::forget(self::cacheKey($key));
+        Cache::forget(self::cacheKey($botId, $key));
     }
 
-    private static function cacheKey(string $key): string
+    /**
+     * @param  int  $botId
+     * @param  string  $key
+     */
+    private static function cacheKey(int $botId, string $key): string
     {
-        return 'ol_bot_setting:'.$key;
+        return 'ol_bot_setting:'.$botId.':'.$key;
     }
 }

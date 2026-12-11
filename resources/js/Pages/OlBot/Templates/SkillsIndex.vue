@@ -2,10 +2,14 @@
 import { Link, usePage } from '@inertiajs/vue3';
 import OlBotLayout from '../OlBotLayout.vue';
 import { useOlBotI18n } from '../composables/useOlBotI18n';
+import BotSwitcher from '../components/BotSwitcher.vue';
+import CreateCatalogItem from './components/CreateCatalogItem.vue';
 import TemplatesSubnav from './components/TemplatesSubnav.vue';
 
 defineProps({
     skills: { type: Array, default: () => [] },
+    currentBot: { type: Object, default: null },
+    bots: { type: Array, default: () => [] },
 });
 
 const page = usePage();
@@ -22,6 +26,7 @@ const { t, skillLabel } = useOlBotI18n();
             {{ page.props.flash.status }}
         </div>
 
+        <div class="mb-3"><BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/templates/skills" /></div>
         <TemplatesSubnav section="skills" />
 
         <div>
@@ -40,5 +45,7 @@ const { t, skillLabel } = useOlBotI18n();
                 <div class="ui-muted mt-1 text-xs">{{ t('functionsCount') }} {{ item.functions_count }}</div>
             </Link>
         </div>
+
+        <CreateCatalogItem type="skill" />
     </OlBotLayout>
 </template>

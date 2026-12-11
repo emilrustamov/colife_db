@@ -9,6 +9,8 @@ class OlBotApartment extends Model
     protected $table = 'ol_bot_apartments';
 
     protected $fillable = [
+        'portal_id',
+        'bot_id',
         'uid',
         'source',
         'title',

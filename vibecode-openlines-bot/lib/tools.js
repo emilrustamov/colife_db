@@ -9,12 +9,13 @@ import { bucketEscalateReason } from './analytics.js';
 import {
   activateScenario,
   blockApartmentCatalogTools,
+  loadScenarioNames,
   resolveApartmentType,
   roomsFromCatalogType,
   scenarioForCategory,
 } from './scenarios.js';
 import {
-  crmEnabled,
+  crmWritesAllowed,
   writeCategory,
   writeChatStatus,
   writeLeaveSnapshot,
@@ -26,6 +27,15 @@ import {
  * @param {object[]} apartments
  * @returns {object|null}
  */
+/**
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {number}
+ */
+function catalogBotId(state) {
+  const id = Number(state?.extras?.botDbId);
+  return Number.isFinite(id) && id > 0 ? id : 0;
+}
+
 export function findByUnitNumber(unitNumber, apartments = loadApartments()) {
   const needle = String(unitNumber || '').trim().toLowerCase();
   if (!needle) return null;
@@ -43,10 +53,11 @@ export function findByUnitNumber(unitNumber, apartments = loadApartments()) {
 
 /**
  * @param {number[]|undefined} types
+ * @param {number|null|undefined} [botId]
  * @returns {{ min_price?: number, error?: string }}
  */
-export function getMinPrice(types) {
-  const apartments = loadApartments();
+export function getMinPrice(types, botId = null) {
+  const apartments = loadApartments(botId);
   let pool = apartments;
   if (Array.isArray(types) && types.length) {
     const wanted = new Set(types.map(Number));
@@ -152,6 +163,7 @@ export function handoffSearchGate(state) {
  */
 export async function executeTool(state, name, args, runtime) {
   const a = args && typeof args === 'object' ? args : {};
+  const botId = catalogBotId(state);
 
   if (name === 'search_apartments') {
     const blocked = blockApartmentCatalogTools(state);
@@ -170,12 +182,15 @@ export async function executeTool(state, name, args, runtime) {
       period: a.period ?? state.period,
       exclude_ids: exclude,
       move_in_date: a.move_in_date || state.routingMoveInDate,
-    });
+    }, loadApartments(botId));
     state.searchAttempts = (Number(state.searchAttempts) || 0) + 1;
     if (result.emptyCatalog) state.extras.catalogEmpty = true;
+    const currency = String(state.extras?.currency || '').trim();
+    if (currency) result.currency = currency;
     if (result.apartments) {
       state.extras.lastSearchNotFound = false;
       for (const row of result.apartments) {
+        if (currency && row.apartment) row.apartment.currency = currency;
         const id = Number(row.apartment?.apartmentId);
         if (Number.isFinite(id) && !state.excludeIds.includes(id)) state.excludeIds.push(id);
         if (row.apartment?.link && !state.shownLinks.includes(row.apartment.link)) {
@@ -184,7 +199,6 @@ export async function executeTool(state, name, args, runtime) {
       }
     } else if (result.error === 'not_found') {
       state.extras.lastSearchNotFound = true;
-      // Second search after a prior miss counts as the flex retry.
       if (prevNotFound || state.searchAttempts >= 2) state.extras.flexApplied = true;
     }
     return result;
@@ -193,13 +207,13 @@ export async function executeTool(state, name, args, runtime) {
   if (name === 'get_min_price') {
     const blocked = blockApartmentCatalogTools(state);
     if (blocked) return { ...blocked };
-    return getMinPrice(a.types);
+    return getMinPrice(a.types, botId);
   }
 
   if (name === 'get_apartment_by_unit_number') {
     const unit = String(a.unitNumber || '').trim();
     state.unitNumber = unit || state.unitNumber;
-    const found = applyCatalogUnitToState(state, findByUnitNumber(unit));
+    const found = applyCatalogUnitToState(state, findByUnitNumber(unit, loadApartments(botId)));
     if (!found) return { error: 'not_found' };
     const fit = unitFitsMoveIn(
       found.availableFrom,
@@ -210,6 +224,7 @@ export async function executeTool(state, name, args, runtime) {
       : fit.fits === false
         ? `availableFrom ${fit.availableFrom} is AFTER move-in ${fit.moveIn}. Tell that date; offer wait or alternatives — not free on move-in.`
         : `availableFrom ${fit.availableFrom || 'n/a'}; use priceVariants for period. State availableFrom when quoting.`;
+    const currency = String(state.extras?.currency || '').trim();
     return {
       apartment: {
         apartmentId: Number(found.uid) || found.uid,
@@ -219,12 +234,14 @@ export async function executeTool(state, name, args, runtime) {
         type: found.type,
         price: found.price,
         priceUnit: found.priceUnit,
+        currency: currency || undefined,
         priceVariants: found.priceVariants || [],
         availableFrom: found.availableFrom || '',
         unitNumber: found.unitNumber || unit,
         fitsMoveIn: fit.fits,
         availabilityKnown: fit.known,
       },
+      currency: currency || undefined,
       agentInstruction,
     };
   }
@@ -248,11 +265,13 @@ export async function executeTool(state, name, args, runtime) {
       days_to_checkin: a.days_to_checkin ?? state.extras.days_to_checkin,
       exclude_ids: state.excludeIds,
       move_in_date: a.move_in_date || state.routingMoveInDate,
-    });
+    }, loadApartments(botId));
     if (result.category && canReplaceCategory(state.category, result.category)) {
       state.category = result.category;
       const mapped = scenarioForCategory(result.category);
-      if (mapped) activateScenario(state, mapped);
+      if (mapped) {
+        activateScenario(state, mapped, state.extras?.allowedScenarios || null);
+      }
     }
     return result;
   }
@@ -263,7 +282,7 @@ export async function executeTool(state, name, args, runtime) {
       state.category = category;
       const mapped = scenarioForCategory(category);
       if (mapped) {
-        activateScenario(state, mapped);
+        activateScenario(state, mapped, state.extras?.allowedScenarios || null);
       }
     }
     if (category === 'sharing' && !state.apartmentType) state.apartmentType = 'room';
@@ -276,9 +295,9 @@ export async function executeTool(state, name, args, runtime) {
     state.extras.lastQualifyReason = a.reason || '';
     if (a.dealId) state.dealId = String(a.dealId);
     if (a.contactId) state.contactId = String(a.contactId);
-    let crm = { ok: true, stub: !crmEnabled() };
+    let crm = { ok: true, stub: !crmWritesAllowed(state), sandbox: Boolean(state.extras?.sandbox) };
     try {
-      if (state.category) crm = await writeCategory(state, state.category);
+      if (state.category && crmWritesAllowed(state)) crm = await writeCategory(state, state.category);
     } catch (err) {
       crm = { ok: false, stub: false, error: err.message };
     }
@@ -287,6 +306,7 @@ export async function executeTool(state, name, args, runtime) {
       ok: Boolean(crm.ok),
       category: state.category,
       stub: Boolean(crm.stub),
+      sandbox: Boolean(crm.sandbox),
       dealId: state.dealId || '',
       reason: a.reason || '',
       crm,
@@ -294,7 +314,8 @@ export async function executeTool(state, name, args, runtime) {
   }
 
   if (name === 'activate_scenario') {
-    return activateScenario(state, a.scenario || a.name || null);
+    const allowed = botId ? await loadScenarioNames(botId) : null;
+    return activateScenario(state, a.scenario || a.name || null, allowed);
   }
 
   if (name === 'set_wikibot_in_chat_status') {
@@ -304,9 +325,9 @@ export async function executeTool(state, name, args, runtime) {
     if (status === 'disconnected') state.statusConnected = false;
     if (a.dealId) state.dealId = String(a.dealId);
     if (a.contactId) state.contactId = String(a.contactId);
-    let crm = { ok: true, stub: !crmEnabled() };
+    let crm = { ok: true, stub: !crmWritesAllowed(state), sandbox: Boolean(state.extras?.sandbox) };
     try {
-      if (status) crm = await writeChatStatus(state, status);
+      if (status && crmWritesAllowed(state)) crm = await writeChatStatus(state, status);
     } catch (err) {
       crm = { ok: false, stub: false, error: err.message };
     }
@@ -315,6 +336,7 @@ export async function executeTool(state, name, args, runtime) {
       ok: Boolean(crm.ok),
       status,
       stub: Boolean(crm.stub),
+      sandbox: Boolean(crm.sandbox),
       dealId: state.dealId || '',
       reason: a.reason || '',
       crm,
@@ -324,13 +346,23 @@ export async function executeTool(state, name, args, runtime) {
   if (name === 'set_move_in_date') {
     if (a.dealId) state.dealId = String(a.dealId);
     if (a.contactId) state.contactId = String(a.contactId);
-    if (!state.dealId && !crmEnabled() && !a.contactId && !state.contactId) {
+    if (!state.dealId && !crmWritesAllowed(state) && !a.contactId && !state.contactId) {
+      if (state.extras?.sandbox) {
+        state.savedMoveInDate = String(a.move_in_date || '');
+        return {
+          ok: true,
+          stub: true,
+          sandbox: true,
+          dealId: '',
+          move_in_date: state.savedMoveInDate,
+        };
+      }
       return { ok: false, skipped: true, reason: 'dealId required' };
     }
     state.savedMoveInDate = String(a.move_in_date || '');
-    let crm = { ok: true, stub: !crmEnabled() };
+    let crm = { ok: true, stub: !crmWritesAllowed(state), sandbox: Boolean(state.extras?.sandbox) };
     try {
-      if (state.savedMoveInDate) crm = await writeMoveInDate(state, state.savedMoveInDate);
+      if (state.savedMoveInDate && crmWritesAllowed(state)) crm = await writeMoveInDate(state, state.savedMoveInDate);
     } catch (err) {
       crm = { ok: false, stub: false, error: err.message };
     }
@@ -338,6 +370,7 @@ export async function executeTool(state, name, args, runtime) {
     return {
       ok: Boolean(crm.ok),
       stub: Boolean(crm.stub),
+      sandbox: Boolean(crm.sandbox),
       dealId: state.dealId || '',
       move_in_date: state.savedMoveInDate,
       crm,
@@ -354,9 +387,9 @@ export async function executeTool(state, name, args, runtime) {
     const gated = handoffSearchGate(state);
     if (gated) return { ...gated };
 
-    let crm = { ok: true, stub: !crmEnabled() };
+    let crm = { ok: true, stub: !crmWritesAllowed(state), sandbox: Boolean(state.extras?.sandbox) };
     try {
-      crm = await writeLeaveSnapshot(state);
+      if (crmWritesAllowed(state)) crm = await writeLeaveSnapshot(state);
     } catch (err) {
       crm = { ok: false, stub: false, error: err.message };
     }
@@ -372,6 +405,7 @@ export async function executeTool(state, name, args, runtime) {
     return {
       ok: Boolean(crm.ok),
       stub: Boolean(crm.stub),
+      sandbox: Boolean(crm.sandbox),
       left: true,
       dealId: state.dealId || '',
       crm,

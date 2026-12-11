@@ -29,22 +29,33 @@ export const useOlBotI18n = () => {
     const formatDateTime = (value) => formatDateTimeValue(value, locale.value);
 
     /**
+     * @param {string} prefix
      * @param {string} name
      * @returns {string}
      */
-    const scenarioLabel = (name) => t(`scenario_${name}`);
+    const labeled = (prefix, name) => {
+        const key = `${prefix}_${name}`;
+        const translated = t(key);
+        return translated === key ? String(name || '') : translated;
+    };
 
     /**
      * @param {string} name
      * @returns {string}
      */
-    const skillLabel = (name) => t(`skill_${name}`);
+    const scenarioLabel = (name) => labeled('scenario', name);
 
     /**
      * @param {string} name
      * @returns {string}
      */
-    const toolLabel = (name) => t(`tool_${name}`);
+    const skillLabel = (name) => labeled('skill', name);
+
+    /**
+     * @param {string} name
+     * @returns {string}
+     */
+    const toolLabel = (name) => labeled('tool', name);
 
     const messages = computed(() => olBotMessages[locale.value] ?? olBotMessages.ru);
 

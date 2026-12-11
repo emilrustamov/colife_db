@@ -15,7 +15,7 @@ class OlBotAnalytics
      *
      * @return list<array<string, mixed>>
      */
-    public function weeklySummary(?Carbon $from = null, ?Carbon $to = null): array
+    public function weeklySummary(?int $botId = null, ?Carbon $from = null, ?Carbon $to = null): array
     {
         $from = ($from ?? now()->subWeeks(12)->startOfWeek(Carbon::MONDAY))->startOfDay();
         $to = ($to ?? now()->endOfWeek(Carbon::SUNDAY))->endOfDay();
@@ -32,8 +32,10 @@ class OlBotAnalytics
             ->selectRaw('AVG(max_response_sec) as avg_max_response_sec')
             ->selectRaw('SUM(escalated) as escalated')
             ->selectRaw('SUM(credits) as credits')
+            ->where('is_sandbox', false)
             ->whereNotNull('started_at')
             ->whereBetween('started_at', [$from, $to])
+            ->when($botId !== null, fn ($q) => $q->where('bot_id', $botId))
             ->groupBy('yw', 'week_start')
             ->orderByDesc('week_start')
             ->get();
@@ -42,9 +44,11 @@ class OlBotAnalytics
             ->selectRaw('DATE(DATE_SUB(DATE(started_at), INTERVAL WEEKDAY(started_at) DAY)) as week_start')
             ->selectRaw('escalate_bucket')
             ->selectRaw('COUNT(*) as cnt')
+            ->where('is_sandbox', false)
             ->where('escalated', 1)
             ->whereNotNull('started_at')
             ->whereBetween('started_at', [$from, $to])
+            ->when($botId !== null, fn ($q) => $q->where('bot_id', $botId))
             ->groupBy('week_start', 'escalate_bucket')
             ->get()
             ->groupBy('week_start');
@@ -90,7 +94,7 @@ class OlBotAnalytics
      *
      * @return array{chats: int, messages: int, credits: float, from: string, to: string}
      */
-    public function localUsage(string $period = 'day'): array
+    public function localUsage(?int $botId = null, string $period = 'day'): array
     {
         $to = now();
         $from = match ($period) {
@@ -103,8 +107,10 @@ class OlBotAnalytics
             ->selectRaw('COUNT(*) as chats')
             ->selectRaw('COALESCE(SUM(messages_count), 0) as messages')
             ->selectRaw('COALESCE(SUM(credits), 0) as credits')
+            ->where('is_sandbox', false)
             ->whereNotNull('started_at')
             ->whereBetween('started_at', [$from, $to])
+            ->when($botId !== null, fn ($q) => $q->where('bot_id', $botId))
             ->first();
 
         return [
@@ -121,9 +127,14 @@ class OlBotAnalytics
      *
      * @return array{data: list<array<string, mixed>>, total: int}
      */
-    public function chats(int $page = 1, int $perPage = 50, ?string $q = null): array
+    public function chats(?int $botId = null, int $page = 1, int $perPage = 50, ?string $q = null): array
     {
-        $query = OlBotChat::query()->orderByDesc('started_at');
+        $query = OlBotChat::query()
+            ->where('is_sandbox', false)
+            ->orderByDesc('started_at');
+        if ($botId !== null) {
+            $query->where('bot_id', $botId);
+        }
         if ($q) {
             $query->where(function ($builder) use ($q) {
                 $builder->where('chat_id', 'like', '%'.$q.'%')
@@ -150,9 +161,12 @@ class OlBotAnalytics
      *
      * @return array{data: list<OlBotApartment>, total: int, synced_at: string|null}
      */
-    public function apartments(int $page = 1, int $perPage = 50, ?string $q = null): array
+    public function apartments(int $botId, int $page = 1, int $perPage = 50, ?string $q = null): array
     {
-        $query = OlBotApartment::query()->orderBy('area')->orderBy('title');
+        $query = OlBotApartment::query()
+            ->where('bot_id', $botId)
+            ->orderBy('area')
+            ->orderBy('title');
         if ($q) {
             $like = '%'.$q.'%';
             $query->where(function ($builder) use ($like) {
@@ -170,6 +184,7 @@ class OlBotAnalytics
         $total = (clone $query)->count();
         $data = $query->forPage($page, $perPage)->get([
             'id',
+            'bot_id',
             'uid',
             'title',
             'sku',
@@ -186,7 +201,7 @@ class OlBotAnalytics
             'synced_at',
         ]);
 
-        $syncedAt = OlBotApartment::query()->max('synced_at');
+        $syncedAt = OlBotApartment::query()->where('bot_id', $botId)->max('synced_at');
 
         return [
             'data' => $data->all(),

@@ -10,6 +10,8 @@ class OlBotChat extends Model
     protected $table = 'ol_bot_chats';
 
     protected $fillable = [
+        'portal_id',
+        'bot_id',
         'chat_id',
         'dialog_id',
         'deal_id',
@@ -27,6 +29,7 @@ class OlBotChat extends Model
         'tags',
         'category',
         'line_id',
+        'is_sandbox',
     ];
 
     /**
@@ -65,6 +68,7 @@ class OlBotChat extends Model
             'started_at' => 'datetime',
             'ended_at' => 'datetime',
             'escalated' => 'boolean',
+            'is_sandbox' => 'boolean',
             'credits' => 'float',
         ];
     }

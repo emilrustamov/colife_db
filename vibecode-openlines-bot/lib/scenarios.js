@@ -1,5 +1,7 @@
 import olBotConfig from '../config/ol-bot.js';
 import { canReplaceCategory } from './categories.js';
+import { loadApartments } from './catalog.js';
+import { getBotSettingJson } from './settings.js';
 import { apartmentTypeFromRooms, roomsFromCatalogType } from './types.js';
 import {
   classifyBudgetTarget,
@@ -9,7 +11,8 @@ import {
 } from './searchApartment.js';
 
 /**
- * One route table: scenario ↔ CRM category (null = scenario-only, e.g. urgent).
+ * Scenario ↔ CRM category (null = scenario-only, e.g. urgent).
+ * Allowed keys per bot come from ol_bot_settings.scenario_keys.
  *
  * @type {Record<string, { scenario: string, category: string|null }>}
  */
@@ -21,6 +24,8 @@ export const ROUTES = {
   sharing: { scenario: 'sharing', category: 'sharing' },
   short_term: { scenario: 'short_term', category: 'short_term' },
   urgent_move_in: { scenario: 'urgent_move_in', category: null },
+  private_apartment: { scenario: 'private_apartment', category: 'private_apartment' },
+  corporate_accommodation: { scenario: 'corporate_accommodation', category: 'corporate_accommodation' },
 };
 
 export const SCENARIO_NAMES = Object.keys(ROUTES);
@@ -29,8 +34,35 @@ export const SCENARIO_NAMES = Object.keys(ROUTES);
  * @param {string|null|undefined} name
  * @returns {boolean}
  */
+export function isValidScenarioKey(name) {
+  return /^[a-z][a-z0-9_]*$/.test(String(name || ''));
+}
+
+/**
+ * @param {string|null|undefined} name
+ * @returns {boolean}
+ */
 export function isScenarioName(name) {
-  return SCENARIO_NAMES.includes(String(name || ''));
+  const key = String(name || '');
+  return SCENARIO_NAMES.includes(key) || isValidScenarioKey(key);
+}
+
+/**
+ * Allowed scenario keys for a bot from ol_bot_settings.scenario_keys.
+ *
+ * @param {number|null|undefined} botId
+ * @returns {Promise<string[]>}
+ */
+export async function loadScenarioNames(botId = null) {
+  const id = botId != null ? Number(botId) : 0;
+  const fromSettings = await getBotSettingJson(id || null, 'scenario_keys', null);
+  if (Array.isArray(fromSettings) && fromSettings.length) {
+    return [...new Set(fromSettings.map(String).filter(isValidScenarioKey))];
+  }
+  if (id > 0) {
+    throw new Error(`scenario_keys missing for bot_id=${id}`);
+  }
+  return [...SCENARIO_NAMES];
 }
 
 /**
@@ -55,33 +87,35 @@ export function categoryForScenario(scenario) {
 /**
  * @param {import('./state.js').DialogState} state
  * @param {string|null} scenario
- * @returns {{ ok: boolean, activeScenario: string|null }}
+ * @param {string[]|null} [allowedNames]
+ * @returns {{ ok: boolean, activeScenario: string|null, error?: string, agentInstruction?: string }}
  */
-export function activateScenario(state, scenario) {
+export function activateScenario(state, scenario, allowedNames = null) {
   if (!scenario || scenario === 'main') {
     state.activeScenario = null;
     return { ok: true, activeScenario: null };
   }
-  if (!isScenarioName(scenario)) {
-    return { ok: false, activeScenario: state.activeScenario };
+  const key = String(scenario);
+  if (Array.isArray(allowedNames)) {
+    if (!allowedNames.includes(key)) {
+      return { ok: false, activeScenario: state.activeScenario, error: 'unknown_scenario' };
+    }
+  } else if (!isScenarioName(key)) {
+    return { ok: false, activeScenario: state.activeScenario, error: 'unknown_scenario' };
   }
-  state.activeScenario = scenario;
-  if (scenario === 'sharing' && !state.apartmentType) {
+  state.activeScenario = key;
+  if (key === 'sharing' && !state.apartmentType) {
     state.apartmentType = 'room';
   }
-  if (scenario === 'non_target' && !state.category) {
-    state.category = 'non_target';
-  }
-  if (scenario === 'short_term' && !state.category) {
-    state.category = 'short_term';
+  const mappedCategory = categoryForScenario(key);
+  if (mappedCategory && !state.category) {
+    state.category = mappedCategory;
   }
   return {
     ok: true,
-    activeScenario: scenario,
-    // Main prompt says “pass to scenario / do not answer yourself” — without this,
-    // the model ends the turn empty and empty_reply forces FALLBACK handoff.
+    activeScenario: key,
     agentInstruction:
-      `Scenario "${scenario}" is now active for THIS turn. Follow that scenario's first-reply steps and call make_answer with the required client message before ending. Do not end the turn silently.`,
+      `Scenario "${key}" is now active for THIS turn. Follow that scenario's first-reply steps and call make_answer with the required client message before ending. Do not end the turn silently.`,
   };
 }
 
@@ -138,15 +172,16 @@ export function resolveApartmentType(state) {
 }
 
 /**
- * Move-in on/after config.ol-bot postponedFromDate.
+ * Move-in on/after bot postponedFromDate (settings), else config default.
  *
  * @param {string|null|undefined} ddMmYyyy
+ * @param {string|null|undefined} [postponedFromDate]
  * @returns {boolean}
  */
-export function isPostponedMoveIn(ddMmYyyy) {
+export function isPostponedMoveIn(ddMmYyyy, postponedFromDate = null) {
   const move = parseIsoDate(ddMmYyyy);
   if (!move) return false;
-  const from = parseIsoDate(olBotConfig.postponedFromDate);
+  const from = parseIsoDate(postponedFromDate || olBotConfig.postponedFromDate);
   if (!from) return false;
   return move.getTime() >= from.getTime();
 }
@@ -294,9 +329,10 @@ export function clientTextForHydrate(text) {
  *
  * @param {import('./state.js').DialogState} state
  * @param {string} text
+ * @param {{ postponedFromDate?: string|null, allowedScenarios?: string[]|null }} [opts]
  * @returns {void}
  */
-export function hydrateStateFromText(state, text) {
+export function hydrateStateFromText(state, text, opts = {}) {
   text = clientTextForHydrate(text);
   if (!text) return;
 
@@ -306,7 +342,15 @@ export function hydrateStateFromText(state, text) {
   const prevArea = JSON.stringify(state.area || []);
   const prevMoveIn = state.routingMoveInDate || state.savedMoveInDate || null;
 
-  const args = extractSearchArgs(text);
+  const botId = Number(state?.extras?.botDbId) || null;
+  const postponedFrom = opts.postponedFromDate
+    || state.extras?.postponedFromDate
+    || olBotConfig.postponedFromDate;
+  const allowedScenarios = Array.isArray(opts.allowedScenarios)
+    ? opts.allowedScenarios
+    : (Array.isArray(state.extras?.allowedScenarios) ? state.extras.allowedScenarios : null);
+  const route = (name) => activateScenario(state, name, allowedScenarios);
+  const args = extractSearchArgs(text, botId);
   if (args.price != null && args.price > 0) state.budget = args.price;
   if (args.period != null && args.period > 0) state.period = args.period;
   if (Array.isArray(args.types) && args.types.length) {
@@ -346,7 +390,7 @@ export function hydrateStateFromText(state, text) {
       && state.apartmentType
       && state.apartmentType !== 'room'
     ) {
-      activateScenario(state, null);
+      route(null);
       if (state.category === 'sharing') state.category = null;
     }
   }
@@ -357,17 +401,16 @@ export function hydrateStateFromText(state, text) {
 
   if (!state.activeScenario) {
     if (looksLikeRoomRequest(text)) {
-      activateScenario(state, 'sharing');
+      route('sharing');
     } else if (looksLikeShortTerm(text)) {
-      activateScenario(state, 'short_term');
+      route('short_term');
     } else if (args.days_to_checkin != null && args.days_to_checkin <= 1) {
-      activateScenario(state, 'urgent_move_in');
-    } else if (isPostponedMoveIn(state.routingMoveInDate)) {
-      activateScenario(state, 'postponed');
+      route('urgent_move_in');
+    } else if (isPostponedMoveIn(state.routingMoveInDate, postponedFrom)) {
+      route('postponed');
     }
   }
 
-  // Budget below catalog min → out_of_budget (overrides urgent when both apply).
   if (
     Number(state.budget) > 0
     && state.extras.days_to_checkin != null
@@ -381,12 +424,12 @@ export function hydrateStateFromText(state, text) {
       days_to_checkin: state.extras.days_to_checkin,
       move_in_date: state.routingMoveInDate,
       exclude_ids: state.excludeIds,
-    });
+    }, loadApartments(botId));
     if (
       classified.category === 'out_of_budget'
       && canReplaceCategory(state.category, 'out_of_budget')
     ) {
-      activateScenario(state, 'out_of_budget');
+      route('out_of_budget');
       state.category = 'out_of_budget';
     }
   }

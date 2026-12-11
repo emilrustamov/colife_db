@@ -4,6 +4,9 @@ import { createDialogState } from '../lib/state.js';
 import { handoffSearchGate, executeTool } from '../lib/tools.js';
 import { hydrateStateFromText } from '../lib/scenarios.js';
 import { setApartmentsCache } from '../lib/catalog.js';
+import { warmTestHandbooks } from './helpers.js';
+
+warmTestHandbooks();
 
 const sample = [
   {

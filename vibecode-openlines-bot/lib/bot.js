@@ -1,10 +1,17 @@
-import { pickRelevantContext, loadKnowledgeBase } from './kb.js';
+import { pickRelevantContext } from './kb.js';
 import { warmApartmentsCache } from './catalog.js';
+import { warmBotHandbooks } from './handbook.js';
 import { refreshCatalogKb } from './refresh.js';
 import { DialogStore } from './state.js';
 import { buildSystemInstruction, loadToolSchemas, loadTemplate } from './templates.js';
 import { executeTool } from './tools.js';
-import { upsertChat, insertMessage, bucketEscalateReason, restoreDialogFromDb } from './analytics.js';
+import {
+  upsertChat,
+  insertMessage,
+  persistSandboxTurn,
+  bucketEscalateReason,
+  restoreDialogFromDb,
+} from './analytics.js';
 import {
   detectLang,
   FALLBACK_TEXT,
@@ -20,18 +27,20 @@ import {
   hydrateStateFromTranscript,
   isRobotOnlyMessage,
   languageSourceText,
+  loadScenarioNames,
   looksLikeRobotTemplate,
   prepareClientAnswer,
 } from './scenarios.js';
 import { applyCatalogUnitToState, findByUnitNumber } from './tools.js';
 import { getAiModel } from './settings.js';
+import olBotConfig from '../config/ol-bot.js';
 import {
   chatCompletions,
   getEvents,
   handoffToOperator,
   sendMessage,
 } from './vibe.js';
-import { crmEnabled, writeChatStatus, writeLeaveSnapshot } from './crm.js';
+import { crmWritesAllowed, writeChatStatus, writeLeaveSnapshot } from './crm.js';
 
 /**
  * @param {object} result
@@ -101,7 +110,6 @@ function pushAnalysis(analysis, type, title, durationSec, content) {
  * @property {string} apiKey
  * @property {number|string} botId
  * @property {string} [model]
- * @property {string} [knowledgeBase]
  * @property {number} [pollMs]
  * @property {number} [catalogRefreshMs]
  */
@@ -112,12 +120,24 @@ function pushAnalysis(analysis, type, title, durationSec, content) {
 export function createBotWorker(config) {
   const apiKey = config.apiKey;
   const botId = config.botId;
+  const botDbId = config.botDbId != null ? Number(config.botDbId) : null;
+  const portalId = config.portalId != null ? Number(config.portalId) : null;
+  const botSlug = String(config.botSlug || botId || 'bot');
+  const botCrmEnabled = config.crmEnabled !== false;
+  const catalogSource = String(config.catalogSource || '').trim();
+  const crmWebhook = String(config.crmWebhook || '').trim();
+  const postponedFromDate = String(config.postponedFromDate || olBotConfig.postponedFromDate).trim();
+  const currency = String(config.currency || '').trim();
+  /** @type {string[]|null} */
+  let allowedScenarios = Array.isArray(config.allowedScenarios) ? config.allowedScenarios.map(String) : null;
+  const templateOpts = { botId: botDbId, postponedFromDate };
   const defaultModel = config.model || 'bitrix/bitrixgpt-5.5-thinking';
   let currentModel = defaultModel;
-  let knowledgeBase = config.knowledgeBase || loadKnowledgeBase();
   const pollMs = config.pollMs || 3000;
   const catalogRefreshMs = config.catalogRefreshMs || 60 * 60 * 1000;
-  const lineId = process.env.OPENLINE_ID || null;
+  const lineId = config.openlineId != null && String(config.openlineId) !== ''
+    ? String(config.openlineId)
+    : null;
   let offset;
   let stopped = false;
   let busy = false;
@@ -146,6 +166,52 @@ export function createBotWorker(config) {
   }
 
   /**
+   * @param {import('./state.js').DialogState|null|undefined} state
+   * @param {string} [dialogId]
+   */
+  function isSandbox(state, dialogId = '') {
+    return Boolean(state?.extras?.sandbox) || String(dialogId || '').startsWith('sandbox:');
+  }
+
+  /**
+   * @param {import('./state.js').DialogState} state
+   */
+  function ensureBotExtras(state) {
+    state.extras = state.extras || {};
+    state.extras.crmEnabled = botCrmEnabled;
+    state.extras.botDbId = botDbId;
+    state.extras.botSlug = botSlug;
+    state.extras.postponedFromDate = postponedFromDate;
+    if (currency) state.extras.currency = currency;
+    if (allowedScenarios) state.extras.allowedScenarios = allowedScenarios;
+    if (crmWebhook) state.extras.crmWebhook = crmWebhook;
+  }
+
+  /**
+   * @param {string} dialogId
+   * @param {import('./state.js').DialogState} state
+   * @param {object} fields
+   */
+  async function deliver(dialogId, state, fields) {
+    if (isSandbox(state, dialogId)) {
+      const msg = String(fields?.message || '');
+      if (!Array.isArray(state.extras.sandboxOut)) state.extras.sandboxOut = [];
+      if (msg) state.extras.sandboxOut.push(msg);
+      return { success: true };
+    }
+    return sendMessage(apiKey, botId, dialogId, fields);
+  }
+
+  /**
+   * @param {number|string} chatId
+   * @param {import('./state.js').DialogState} state
+   */
+  async function deliverHandoff(chatId, state) {
+    if (isSandbox(state)) return { success: true };
+    return handoffToOperator(apiKey, botId, chatId);
+  }
+
+  /**
    * @param {string} dialogId
    * @param {number|string|null} chatId
    */
@@ -169,7 +235,7 @@ export function createBotWorker(config) {
    * @returns {Promise<string>}
    */
   async function buildOperatorSummary(state) {
-    const skill = await loadTemplate('skill:operator_summary');
+    const skill = await loadTemplate('skill:operator_summary', 'instruction', templateOpts);
     const facts = [
       `category=${state.category || ''}`,
       `move_in=${state.routingMoveInDate || state.savedMoveInDate || ''}`,
@@ -182,7 +248,7 @@ export function createBotWorker(config) {
       `transcript=${state.transcript.slice(-8).join(' | ')}`,
     ].join('\n');
     try {
-      const model = await getAiModel(defaultModel);
+      const model = await getAiModel(botDbId, defaultModel);
       currentModel = model;
       const completion = await chatCompletions(apiKey, {
         model,
@@ -193,7 +259,8 @@ export function createBotWorker(config) {
         ],
       });
       return String(completion?.choices?.[0]?.message?.content || '').trim();
-    } catch {
+    } catch (err) {
+      console.error('operator summary failed', { botSlug, error: err?.message || err });
       return [
         `Результат: category ${state.category || '—'}; budget ${state.budget || '—'}; move-in ${state.routingMoveInDate || '—'}`,
         state.shownLinks[0] ? `Ссылки: ${state.shownLinks[0]}` : null,
@@ -221,14 +288,14 @@ export function createBotWorker(config) {
     // Client sees only the short handoff notice — summary stays in extras for CRM/logs.
     if (mode === 'A' && notifyText) {
       try {
-        await sendMessage(apiKey, botId, dialogId, { message: notifyText });
+        await deliver(dialogId, state, { message: notifyText });
       } catch {
         // ignore
       }
     }
     state.handedOff = true;
     state.terminalAPendingLeave = false;
-    if (crmEnabled()) {
+    if (crmWritesAllowed(state)) {
       try {
         state.extras.botChatStatus = 'disconnected';
         await writeChatStatus(state, 'disconnected');
@@ -249,14 +316,16 @@ export function createBotWorker(config) {
     }
     if (chatId != null) {
       try {
-        await handoffToOperator(apiKey, botId, chatId);
+        await deliverHandoff(chatId, state);
       } catch (err) {
         pushLog({ question: reason, answer: '', handedOff: true, error: `handoff: ${err.message}`, dialogId });
       }
     }
     const m = metricsFor(dialogId, chatId);
     const now = Date.now();
-    await upsertChat({
+    if (!isSandbox(state, dialogId)) await upsertChat({
+      portal_id: portalId || null,
+      bot_id: botDbId || null,
       chat_id: m.chatId,
       dialog_id: m.dialogId,
       deal_id: state.dealId || null,
@@ -297,6 +366,11 @@ export function createBotWorker(config) {
     if (markProcessed(dedupeKey)) return;
 
     const state = store.get(dialogId);
+    ensureBotExtras(state);
+    if (String(dialogId).startsWith('sandbox:')) {
+      state.extras.sandbox = true;
+      if (!Array.isArray(state.extras.sandboxOut)) state.extras.sandboxOut = [];
+    }
     if (!state.extras?.restoredFromDb) {
       const restored = await restoreDialogFromDb(dialogId, chatId, state);
       if (restored) hydrateStateFromTranscript(state);
@@ -314,7 +388,7 @@ export function createBotWorker(config) {
         ? 'Пожалуйста, кратко опишите, что на вложении или какой у вас вопрос по аренде.'
         : 'Please briefly describe what is in the attachment or what rental question you have.';
       if (state.attachmentAskCount === 1) {
-        await sendMessage(apiKey, botId, dialogId, { message: ask, keyboard: OPERATOR_KEYBOARD });
+        await deliver(dialogId, state, { message: ask, keyboard: OPERATOR_KEYBOARD });
         return;
       }
       await runTerminal(dialogId, chatId, state, 'A', 'attachment_unreadable');
@@ -327,7 +401,10 @@ export function createBotWorker(config) {
     state.transcript.push(`User: ${text}`);
     if (state.transcript.length > 40) state.transcript.splice(0, state.transcript.length - 40);
     if (!isRobotOnlyMessage(text)) {
-      hydrateStateFromText(state, text);
+      hydrateStateFromText(state, text, {
+        postponedFromDate,
+        allowedScenarios,
+      });
     }
 
     if (state.terminalAPendingLeave) {
@@ -346,7 +423,7 @@ export function createBotWorker(config) {
     if (!state.statusConnected) {
       state.statusConnected = true;
       state.extras.botChatStatus = 'connected';
-      if (crmEnabled()) {
+      if (crmWritesAllowed(state)) {
         try {
           await writeChatStatus(state, 'connected');
           state.extras.crmWrites = [
@@ -380,31 +457,33 @@ export function createBotWorker(config) {
       }
       const elapsed = Math.round((Date.now() - started) / 1000);
       m.responses.push(elapsed);
-      await insertMessage({
-        chat_id: m.chatId,
-        dialog_id: m.dialogId,
-        role: 'user',
-        body: text.slice(0, 5000),
-        response_sec: null,
-        credits: 0,
-        meta_json: JSON.stringify({ kind: 'robot_template' }),
-        created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
-      }).catch(() => {});
-      await insertMessage({
-        chat_id: m.chatId,
-        dialog_id: m.dialogId,
-        role: 'assistant',
-        body: '',
-        response_sec: elapsed,
-        credits: 0,
-        meta_json: JSON.stringify({
-          kind: 'robot_silent',
-          unitNumber: state.unitNumber,
-          unitLookupStatus: state.unitLookupStatus,
-          lookup,
-        }),
-        created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
-      }).catch(() => {});
+      if (!isSandbox(state, dialogId)) {
+        await insertMessage({
+          chat_id: m.chatId,
+          dialog_id: m.dialogId,
+          role: 'user',
+          body: text.slice(0, 5000),
+          response_sec: null,
+          credits: 0,
+          meta_json: JSON.stringify({ kind: 'robot_template' }),
+          created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        }).catch(() => {});
+        await insertMessage({
+          chat_id: m.chatId,
+          dialog_id: m.dialogId,
+          role: 'assistant',
+          body: '',
+          response_sec: elapsed,
+          credits: 0,
+          meta_json: JSON.stringify({
+            kind: 'robot_silent',
+            unitNumber: state.unitNumber,
+            unitLookupStatus: state.unitLookupStatus,
+            lookup,
+          }),
+          created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        }).catch(() => {});
+      }
       pushLog({
         question: text.slice(0, 200),
         answer: '',
@@ -428,7 +507,9 @@ export function createBotWorker(config) {
     const toolsScope = robotTurn
       ? 'skill:robot_message'
       : (state.activeScenario ? `scenario:${state.activeScenario}` : 'main');
-    const tools = await loadToolSchemas(toolsScope);
+    const tools = await loadToolSchemas(toolsScope, templateOpts);
+    const scenarioNames = await loadScenarioNames(botDbId);
+    const scenarioEnum = [...scenarioNames, 'main'].join('|');
     tools.push(
       {
         type: 'function',
@@ -440,7 +521,7 @@ export function createBotWorker(config) {
             properties: {
               scenario: {
                 type: 'string',
-                description: 'ejari|non_target|out_of_budget|postponed|sharing|short_term|urgent_move_in|main',
+                description: scenarioEnum,
               },
             },
           },
@@ -450,11 +531,18 @@ export function createBotWorker(config) {
         type: 'function',
         function: {
           name: 'make_answer',
-          description: 'Send a client-facing message. Only client-visible text. Never put reasoning here.',
+          description:
+            'Send a compact client-facing message. Only client-visible text. No reasoning, no echo of what the client just said, no urgency/empathy commentary, no filler openers.',
           parameters: {
             type: 'object',
             required: ['text'],
-            properties: { text: { type: 'string' } },
+            properties: {
+              text: {
+                type: 'string',
+                description:
+                  'Short client text. Prefer one question. Do not restate date/budget/type the client just gave; do not add comments like urgency judgments.',
+              },
+            },
           },
         },
       },
@@ -471,12 +559,17 @@ export function createBotWorker(config) {
       },
     );
 
-    const instructionParts = [await buildSystemInstruction(state.activeScenario)];
+    if (!allowedScenarios && botDbId) {
+      allowedScenarios = await loadScenarioNames(botDbId);
+      state.extras.allowedScenarios = allowedScenarios;
+    }
+    const instructionParts = [await buildSystemInstruction(state.activeScenario, templateOpts)];
     if (robotTurn) {
-      const robot = await loadTemplate('skill:robot_message');
+      const robot = await loadTemplate('skill:robot_message', 'instruction', templateOpts);
       if (robot) instructionParts.push(`# Active skill: robot_message\n${robot}`);
     }
     const kbStarted = Date.now();
+    const knowledgeBase = await loadTemplate('memory', 'instruction', templateOpts);
     const kbSnippet = pickRelevantContext(knowledgeBase, text, 3500);
     instructionParts.push(kbSnippet);
     if (kbSnippet) {
@@ -548,6 +641,7 @@ export function createBotWorker(config) {
       'Handoff gate: not_found → one flex → search_apartments again → only then leave_chat/notify. Empty catalog may leave immediately.',
       'Do not leave_chat while category is empty/no_information and no options were sent — search or continue the active scenario first.',
       'Hard limit: at most ONE question mark in make_answer this turn. Never 1./2./3. questionnaires.',
+      'Hard limit: make_answer must not echo or judge the client utterance (no «понятно/завтра срочно/отлично» openers); go straight to the next missing question or instructed action.',
       'Bare Yes/Да without unit context → short hello + one move-in question only.',
     ].join(' '));
     const system = instructionParts.filter(Boolean).join('\n\n');
@@ -563,7 +657,7 @@ export function createBotWorker(config) {
       { role: 'user', content: text },
     ];
 
-    const model = await getAiModel(defaultModel);
+    const model = await getAiModel(botDbId, defaultModel);
     currentModel = model;
     let finalText = '';
     /** @type {Error|null} */
@@ -642,7 +736,7 @@ export function createBotWorker(config) {
                 && result?.ok
                 && result.activeScenario
               ) {
-                const scenBody = await loadTemplate(`scenario:${result.activeScenario}`);
+                const scenBody = await loadTemplate(`scenario:${result.activeScenario}`, 'instruction', templateOpts);
                 if (scenBody) {
                   attemptMessages.push({
                     role: 'system',
@@ -693,7 +787,7 @@ export function createBotWorker(config) {
     /** @type {string[]} */
     const sentAnswers = [];
     for (const answer of runtime.pendingAnswers) {
-      await sendMessage(apiKey, botId, dialogId, {
+      await deliver(dialogId, state, {
         message: answer,
         keyboard: OPERATOR_KEYBOARD,
       });
@@ -713,7 +807,7 @@ export function createBotWorker(config) {
       if (parsed.scenario) state.activeScenario = parsed.scenario;
       const answer = prepareClientAnswer(parsed.answer);
       if (answer) {
-        await sendMessage(apiKey, botId, dialogId, {
+        await deliver(dialogId, state, {
           message: answer,
           keyboard: OPERATOR_KEYBOARD,
         });
@@ -737,7 +831,7 @@ export function createBotWorker(config) {
         const notice = lang === 'ru'
           ? 'Бронирование становится доступно только за 2–3 недели до даты заезда. Актуальные варианты в любое время можно посмотреть в нашем каталоге: https://colife.ae/catalog'
           : 'Booking becomes available only 2–3 weeks before your move-in date. In the meantime, you can always browse the latest available options in our catalogue: https://colife.ae/catalog';
-        await sendMessage(apiKey, botId, dialogId, {
+        await deliver(dialogId, state, {
           message: notice,
           keyboard: OPERATOR_KEYBOARD,
         });
@@ -748,7 +842,7 @@ export function createBotWorker(config) {
       } else {
         runtime.pendingHandoff = { mode: 'A', reason: 'empty_reply' };
         const notice = FALLBACK_TEXT[lang] || FALLBACK_TEXT.en;
-        await sendMessage(apiKey, botId, dialogId, {
+        await deliver(dialogId, state, {
           message: notice,
           keyboard: OPERATOR_KEYBOARD,
         });
@@ -766,62 +860,73 @@ export function createBotWorker(config) {
       // Dialog content only — total wall time is response_sec / Analysis header.
       pushAnalysis(runtime.analysis, 'dialog', 'Dialog', null, clientAnswer.slice(0, 2000));
     }
-    await insertMessage({
-      chat_id: m.chatId,
-      dialog_id: m.dialogId,
-      role: 'user',
-      body: text.slice(0, 5000),
-      response_sec: null,
-      credits: 0,
-      meta_json: null,
-      created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
-    }).catch(() => {});
-    await insertMessage({
-      chat_id: m.chatId,
-      dialog_id: m.dialogId,
-      role: 'assistant',
-      body: clientAnswer.slice(0, 5000),
-      response_sec: elapsed,
-      credits: m.credits,
-      meta_json: JSON.stringify({
-        model,
-        category: state.category,
-        scenario: state.activeScenario,
-        tools: runtime.toolTrace.slice(-12),
-        thinking: runtime.thinking.slice(-3),
-        analysis: runtime.analysis.slice(-40),
-        searchedThisTurn: runtime.searchedThisTurn,
-        unitNumber: state.unitNumber,
-        filters: {
-          budget: state.budget,
-          period: state.period,
-          types: state.types,
-          area: state.area,
-          routingMoveInDate: state.routingMoveInDate,
-        },
-      }),
-      created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
-    }).catch(() => {});
-
-    await upsertChat({
-      chat_id: m.chatId,
-      dialog_id: m.dialogId,
-      deal_id: state.dealId || null,
-      started_at: new Date(m.startedAt).toISOString().slice(0, 19).replace('T', ' '),
-      ended_at: null,
-      messages_count: m.messages,
-      duration_sec: Math.round((Date.now() - m.startedAt) / 1000),
-      first_response_sec: m.responses[0] ?? null,
-      avg_response_sec: Math.round(m.responses.reduce((a, b) => a + b, 0) / m.responses.length),
-      max_response_sec: Math.max(...m.responses),
-      escalated: 0,
-      escalate_reason: null,
-      escalate_bucket: null,
-      credits: m.credits,
-      tags: state.activeScenario || state.category || null,
+    const turnMeta = {
+      model,
       category: state.category,
-      line_id: lineId,
-    }).catch(() => {});
+      scenario: state.activeScenario,
+      tools: runtime.toolTrace.slice(-12),
+      thinking: runtime.thinking.slice(-3),
+      analysis: runtime.analysis.slice(-40),
+      searchedThisTurn: runtime.searchedThisTurn,
+      unitNumber: state.unitNumber,
+      filters: {
+        budget: state.budget,
+        period: state.period,
+        types: state.types,
+        area: state.area,
+        routingMoveInDate: state.routingMoveInDate,
+      },
+    };
+    state.extras.lastTurn = {
+      reply: clientAnswer,
+      meta: turnMeta,
+      response_sec: elapsed,
+      handedOff: Boolean(state.handedOff || runtime.pendingHandoff),
+    };
+    if (!isSandbox(state, dialogId)) {
+      await insertMessage({
+        chat_id: m.chatId,
+        dialog_id: m.dialogId,
+        role: 'user',
+        body: text.slice(0, 5000),
+        response_sec: null,
+        credits: 0,
+        meta_json: null,
+        created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      }).catch(() => {});
+      await insertMessage({
+        chat_id: m.chatId,
+        dialog_id: m.dialogId,
+        role: 'assistant',
+        body: clientAnswer.slice(0, 5000),
+        response_sec: elapsed,
+        credits: m.credits,
+        meta_json: JSON.stringify(turnMeta),
+        created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      }).catch(() => {});
+
+      await upsertChat({
+        portal_id: portalId || null,
+        bot_id: botDbId || null,
+        chat_id: m.chatId,
+        dialog_id: m.dialogId,
+        deal_id: state.dealId || null,
+        started_at: new Date(m.startedAt).toISOString().slice(0, 19).replace('T', ' '),
+        ended_at: null,
+        messages_count: m.messages,
+        duration_sec: Math.round((Date.now() - m.startedAt) / 1000),
+        first_response_sec: m.responses[0] ?? null,
+        avg_response_sec: Math.round(m.responses.reduce((a, b) => a + b, 0) / m.responses.length),
+        max_response_sec: Math.max(...m.responses),
+        escalated: 0,
+        escalate_reason: null,
+        escalate_bucket: null,
+        credits: m.credits,
+        tags: state.activeScenario || state.category || null,
+        category: state.category,
+        line_id: lineId,
+      }).catch(() => {});
+    }
 
     if (runtime.pendingHandoff || state.handedOff || state.terminalAPendingLeave) {
       const mode = runtime.pendingHandoff?.mode || 'A';
@@ -885,22 +990,31 @@ export function createBotWorker(config) {
   }
 
   async function refreshCatalog() {
+    if ((catalogSource !== 'colife_ae' && catalogSource !== 'colife_hk') || !botDbId) {
+      return;
+    }
     try {
-      const result = await refreshCatalogKb();
+      const result = await refreshCatalogKb(botDbId);
       lastCatalogRefresh = new Date().toISOString();
-      knowledgeBase = loadKnowledgeBase();
       pushLog({ question: '', answer: '', handedOff: false, error: result.ok ? null : result.error, catalog: result.count });
     } catch (err) {
+      console.error('refreshCatalog failed', { botSlug, error: err?.message || err });
       pushLog({ question: '', answer: '', handedOff: false, error: `catalog: ${err.message}` });
     }
   }
 
   function start() {
-    warmApartmentsCache()
-      .then(() => {
-        knowledgeBase = loadKnowledgeBase();
+    stopped = false;
+    Promise.resolve()
+      .then(async () => {
+        if (botDbId) {
+          await warmBotHandbooks(botDbId);
+          await warmApartmentsCache(botDbId);
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.error('bot warm failed', { botSlug, error: err?.message || err });
+      });
     refreshCatalog();
     const pollTimer = setInterval(() => {
       pollOnce().catch((err) => pushLog({ question: '', answer: '', handedOff: false, error: err.message }));
@@ -908,7 +1022,9 @@ export function createBotWorker(config) {
     const catalogTimer = setInterval(() => {
       refreshCatalog();
     }, catalogRefreshMs);
-    pollOnce().catch(() => {});
+    pollOnce().catch((err) => {
+      console.error('initial poll failed', { botSlug, error: err?.message || err });
+    });
 
     return {
       stop() {
@@ -919,6 +1035,8 @@ export function createBotWorker(config) {
       getStatus() {
         return {
           botId,
+          botDbId,
+          botSlug,
           model: currentModel,
           lineId,
           offset: offset ?? null,
@@ -929,5 +1047,92 @@ export function createBotWorker(config) {
     };
   }
 
-  return { start, pollOnce, handleMessage, store };
+  /**
+   * Safe sandbox turn: same AI pipeline, no Bitrix/CRM writes; transcript saved with is_sandbox.
+   *
+   * @param {string} sessionId
+   * @param {string} text
+   * @returns {Promise<object>}
+   */
+  async function handleSandboxTurn(sessionId, text) {
+    const sid = String(sessionId || '').trim() || 'default';
+    const dialogId = `sandbox:${botSlug}:${sid}`;
+    const chatId = `sandbox-${sid}`;
+    const state = store.get(dialogId);
+    ensureBotExtras(state);
+    state.extras.sandbox = true;
+    state.extras.sandboxOut = [];
+    state.extras.lastTurn = null;
+    const userText = String(text || '');
+    const event = {
+      type: 'ONIMBOTV2MESSAGEADD',
+      eventId: `sandbox-${botSlug}-${sid}-${Date.now()}`,
+      data: {
+        bot: { id: botId },
+        chat: { id: chatId, dialogId },
+        message: {
+          id: `sandbox-msg-${Date.now()}`,
+          text: userText,
+          authorId: 1,
+          date: new Date().toISOString(),
+        },
+      },
+    };
+    await handleMessage(event);
+    const out = Array.isArray(state.extras.sandboxOut) ? state.extras.sandboxOut : [];
+    const last = state.extras.lastTurn || {};
+    const reply = String(last.reply || out.join('\n') || '').trim();
+    try {
+      await persistSandboxTurn({
+        botId: botDbId,
+        portalId,
+        chatId,
+        dialogId,
+        userText,
+        reply,
+        responseSec: last.response_sec ?? null,
+        meta: last.meta || null,
+        category: state.category || null,
+        tags: state.activeScenario || null,
+        escalated: Boolean(state.handedOff || last.handedOff),
+      });
+    } catch (err) {
+      console.error('persistSandboxTurn failed', { chatId, error: err?.message || err });
+      throw err;
+    }
+    return {
+      ok: true,
+      bot: botSlug,
+      sessionId: sid,
+      reply,
+      meta: last.meta || null,
+      response_sec: last.response_sec ?? null,
+      handedOff: Boolean(state.handedOff || last.handedOff),
+      state: {
+        category: state.category,
+        scenario: state.activeScenario,
+        language: state.language,
+        budget: state.budget,
+        period: state.period,
+        types: state.types,
+        area: state.area,
+        unitNumber: state.unitNumber,
+      },
+    };
+  }
+
+  /**
+   * Drop sandbox dialog state.
+   *
+   * @param {string} sessionId
+   */
+  function resetSandbox(sessionId) {
+    const sid = String(sessionId || '').trim() || 'default';
+    const dialogId = `sandbox:${botSlug}:${sid}`;
+    store.clear(dialogId);
+    return { ok: true, bot: botSlug, sessionId: sid };
+  }
+
+  return { start, pollOnce, handleMessage, handleSandboxTurn, resetSandbox, store, botSlug, botDbId, botId };
 }
+

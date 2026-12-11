@@ -338,10 +338,12 @@ export function extractDaysToCheckin(text) {
 
 /**
  * @param {string} text
+ * @param {number|null|undefined} [botId]
  * @returns {SearchApartmentsArgs}
  */
-export function extractSearchArgs(text) {
+export function extractSearchArgs(text, botId = null) {
   const t = String(text || '');
+  const argsBotId = botId;
 
   /** @type {number[]} */
   const types = [];
@@ -416,7 +418,7 @@ export function extractSearchArgs(text) {
     );
 
   const daysToCheckin = extractDaysToCheckin(t);
-  const area = matchAreasInText(t);
+  const area = matchAreasInText(t, argsBotId);
 
   return {
     area,

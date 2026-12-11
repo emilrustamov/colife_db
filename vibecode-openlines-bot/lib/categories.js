@@ -2,6 +2,8 @@ const RANK = {
   no_information: 10,
   student: 20,
   target: 40,
+  private_apartment: 45,
+  corporate_accommodation: 48,
   sharing: 50,
   short_term: 55,
   ejari: 55,
@@ -21,17 +23,36 @@ export function canReplaceCategory(current, next) {
   if (!current) return true;
   if (current === next) return false;
   if (current === 'student') {
-    return ['target', 'supertarget', 'postponed', 'short_term', 'out_of_budget', 'sharing', 'ejari', 'non_target'].includes(next);
+    return [
+      'target',
+      'supertarget',
+      'postponed',
+      'short_term',
+      'out_of_budget',
+      'sharing',
+      'ejari',
+      'non_target',
+      'private_apartment',
+      'corporate_accommodation',
+    ].includes(next);
   }
   if (next === 'sharing' && (current === 'student' || current === 'supertarget' || current === 'target')) {
     return true;
   }
   if (next === 'out_of_budget') {
-    return ['student', 'target', 'supertarget'].includes(current);
+    return ['student', 'target', 'supertarget', 'private_apartment'].includes(current);
   }
   if (next === 'short_term' && current === 'student') return true;
   if (next === 'supertarget' && current === 'student') return true;
-  if (next === 'postponed' && (current === 'student' || current === 'target')) return true;
+  if (next === 'postponed' && (current === 'student' || current === 'target' || current === 'private_apartment')) {
+    return true;
+  }
   if (next === 'ejari' && current === 'student') return true;
+  if (
+    (next === 'private_apartment' || next === 'corporate_accommodation')
+    && ['no_information', 'target', 'student'].includes(current)
+  ) {
+    return true;
+  }
   return (RANK[next] || 0) > (RANK[current] || 0);
 }

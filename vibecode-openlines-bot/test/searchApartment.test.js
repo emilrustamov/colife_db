@@ -7,6 +7,9 @@ import {
   extractSearchArgs,
   searchApartments,
 } from '../lib/searchApartment.js';
+import { expectedDaysUntil, warmTestHandbooks } from './helpers.js';
+
+warmTestHandbooks();
 
 const sample = [
   {
@@ -138,7 +141,7 @@ test('parses bare RU and EN day+month move-in dates', () => {
   const nov = extractDaysToCheckin(
     'Is the flat available for 30 days rent starting from Friday 20 November?',
   );
-  assert.ok(nov != null && nov <= 14);
+  assert.equal(nov, expectedDaysUntil(20, 11));
 });
 
 test('parses budgets with k suffix and after dates', () => {

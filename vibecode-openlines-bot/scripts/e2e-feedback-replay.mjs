@@ -633,8 +633,12 @@ async function runScenario(item) {
   let dealId = null;
   if (crmEnabled()) {
     try {
-      dealId = await createDeal('Test AI Feedback');
+      const webhook = String(process.env.CRM_WEBHOOK || '').replace(/\/+$/, '');
+      dealId = await createDeal(webhook, 'Test AI Feedback');
       state.dealId = dealId;
+      state.extras = state.extras || {};
+      state.extras.crmWebhook = webhook;
+      state.extras.botDbId = 1;
       console.log(`[${item.scenario}] CRM deal #${dealId} (orig chat ${item.chatId} / fb ${item.feedbackId})`);
     } catch (err) {
       console.log(`[${item.scenario}] CRM createDeal failed (${err.message}) — continuing with local state`);
@@ -683,8 +687,9 @@ async function runScenario(item) {
   if (item.crmExpect) {
     if (crmEnabled() && state.dealId) {
       try {
-        const deal = await getDeal(state.dealId);
-        dealFields = await readDealOlFields(deal);
+        const webhook = String(process.env.CRM_WEBHOOK || '').replace(/\/+$/, '');
+        const deal = await getDeal(state.dealId, webhook);
+        dealFields = await readDealOlFields(deal, state);
         console.log(`[${item.scenario}] CRM fields:`, JSON.stringify(dealFields));
       } catch (err) {
         console.log(`[${item.scenario}] CRM get failed: ${err.message}`);

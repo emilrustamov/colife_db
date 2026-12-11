@@ -13,9 +13,12 @@ const { t } = useOlBotI18n();
 
 const items = [
     { id: 'main', href: '/ol-bot/templates/main', labelKey: 'navMain' },
+    { id: 'memory', href: '/ol-bot/templates/memory', labelKey: 'navMemory' },
     { id: 'scenarios', href: '/ol-bot/templates/scenarios', labelKey: 'navScenarios' },
     { id: 'skills', href: '/ol-bot/templates/skills', labelKey: 'navSkills' },
     { id: 'tools', href: '/ol-bot/templates/tools', labelKey: 'navTools' },
+    { id: 'sandbox', href: '/ol-bot/sandbox', labelKey: 'navSandbox' },
+    { id: 'bots', href: '/ol-bot/bots', labelKey: 'navBots' },
 ];
 </script>
 

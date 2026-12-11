@@ -3,6 +3,7 @@ import { Link, usePage } from '@inertiajs/vue3';
 import { computed, onMounted, ref } from 'vue';
 import OlBotLayout from './OlBotLayout.vue';
 import ResponseAnalysisDrawer from './components/ResponseAnalysisDrawer.vue';
+import BotSwitcher from './components/BotSwitcher.vue';
 import { useOlBotI18n } from './composables/useOlBotI18n';
 import { buildAnalysisSteps, hasAnalysis } from './utils/analysis';
 import { formatCredits } from './utils/credits';
@@ -10,6 +11,8 @@ import { formatCredits } from './utils/credits';
 const props = defineProps({
     chat: { type: Object, required: true },
     messages: { type: Array, default: () => [] },
+    currentBot: { type: Object, default: null },
+    bots: { type: Array, default: () => [] },
 });
 
 const { t, formatDateTime } = useOlBotI18n();
@@ -98,6 +101,9 @@ onMounted(() => {
         :subtitle="`${formatDateTime(chat.started_at)} · msgs ${chat.messages_count} · esc ${chat.escalated ? 'yes' : 'no'} · ${formatCredits(chat.credits, { model: chatModel })} · ${chat.tags || chat.category || '—'}`"
         active-key="ol-bot-analytics"
     >
+        <div class="mb-3">
+            <BotSwitcher :bots="bots" :current-bot="currentBot" :redirect="`/ol-bot/analytics/chats/${chat.chat_id}`" />
+        </div>
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2 text-sm">
                 <a

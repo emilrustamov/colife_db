@@ -1,0 +1,135 @@
+<?php
+
+namespace App\Http\Controllers\OlBot;
+
+use App\Http\Controllers\Controller;
+use App\Services\OlBotSandboxHistory;
+use App\Support\OlBotContext;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
+use Inertia\Inertia;
+use Inertia\Response;
+use Throwable;
+
+class SandboxController extends Controller
+{
+    public function __construct(
+        private readonly OlBotSandboxHistory $history,
+    ) {}
+
+    /**
+     * Interactive safe sandbox chat UI.
+     */
+    public function index(Request $request): Response
+    {
+        $bot = OlBotContext::current($request);
+
+        return Inertia::render('OlBot/Sandbox', [
+            'currentBot' => $bot->toSwitcherArray(),
+            'bots' => OlBotContext::switcherList(),
+            'sessions' => $this->history->listSessions($bot),
+        ]);
+    }
+
+    /**
+     * List saved sandbox sessions for the current bot.
+     */
+    public function sessions(Request $request): JsonResponse
+    {
+        $bot = OlBotContext::current($request);
+
+        return response()->json([
+            'ok' => true,
+            'sessions' => $this->history->listSessions($bot),
+        ]);
+    }
+
+    /**
+     * Load one sandbox session transcript.
+     */
+    public function showSession(Request $request, string $sessionId): JsonResponse
+    {
+        $bot = OlBotContext::current($request);
+
+        if (! preg_match('/^[A-Za-z0-9._:-]{1,120}$/', $sessionId)) {
+            return response()->json(['ok' => false, 'error' => 'invalid_session'], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            ...$this->history->loadSession($bot, $sessionId),
+        ]);
+    }
+
+    /**
+     * Proxy one sandbox turn to the Node OL bot runtime.
+     */
+    public function turn(Request $request): JsonResponse
+    {
+        $bot = OlBotContext::current($request);
+        $data = $request->validate([
+            'sessionId' => ['required', 'string', 'max:128'],
+            'text' => ['required', 'string', 'max:5000'],
+        ]);
+
+        return $this->proxy($bot->slug, '/sandbox/turn', [
+            'bot' => $bot->slug,
+            'sessionId' => $data['sessionId'],
+            'text' => $data['text'],
+        ]);
+    }
+
+    /**
+     * Reset sandbox dialog state for the current bot/session.
+     */
+    public function reset(Request $request): JsonResponse
+    {
+        $bot = OlBotContext::current($request);
+        $data = $request->validate([
+            'sessionId' => ['required', 'string', 'max:128'],
+        ]);
+
+        return $this->proxy($bot->slug, '/sandbox/reset', [
+            'bot' => $bot->slug,
+            'sessionId' => $data['sessionId'],
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function proxy(string $botSlug, string $path, array $payload): JsonResponse
+    {
+        $base = rtrim((string) config('ol_bot.sandbox_url'), '/');
+        $token = (string) config('ol_bot.sandbox_token');
+        if ($base === '' || $token === '') {
+            return response()->json([
+                'ok' => false,
+                'error' => 'sandbox_not_configured',
+                'bot' => $botSlug,
+            ], 503);
+        }
+
+        try {
+            $response = Http::withHeaders([
+                'X-Sandbox-Token' => $token,
+                'Accept' => 'application/json',
+            ])->timeout(120)->post($base.$path, $payload);
+
+            $body = $response->json();
+            if (! is_array($body)) {
+                $body = ['ok' => false, 'error' => 'invalid_response', 'raw' => $response->body()];
+            }
+
+            return response()->json($body, $response->status() >= 400 ? $response->status() : 200);
+        } catch (Throwable $e) {
+            return response()->json([
+                'ok' => false,
+                'error' => 'sandbox_unreachable',
+                'message' => $e->getMessage(),
+                'bot' => $botSlug,
+            ], 502);
+        }
+    }
+}

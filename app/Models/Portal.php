@@ -17,6 +17,7 @@ class Portal extends Model
         'code',
         'name',
         'domain',
+        'site_url',
         'timezone',
         'apartment_entity_type_id',
         'unit_entity_type_id',
@@ -50,6 +51,14 @@ class Portal extends Model
     public function units(): HasMany
     {
         return $this->hasMany(Unit::class);
+    }
+
+    /**
+     * @return HasMany<OlBotBot, $this>
+     */
+    public function olBots(): HasMany
+    {
+        return $this->hasMany(OlBotBot::class);
     }
 
     /**

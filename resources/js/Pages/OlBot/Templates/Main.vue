@@ -6,6 +6,7 @@ import { useOlBotI18n } from '../composables/useOlBotI18n';
 import FunctionsPicker from './components/FunctionsPicker.vue';
 import InstructionEditor from './components/InstructionEditor.vue';
 import ModelPicker from './components/ModelPicker.vue';
+import BotSwitcher from '../components/BotSwitcher.vue';
 import TemplatesSubnav from './components/TemplatesSubnav.vue';
 import VersionHistory from './components/VersionHistory.vue';
 
@@ -17,6 +18,8 @@ const props = defineProps({
     aiModel: { type: String, default: '' },
     aiModelsOk: { type: Boolean, default: true },
     aiModelsError: { type: String, default: null },
+    currentBot: { type: Object, default: null },
+    bots: { type: Array, default: () => [] },
 });
 
 const page = usePage();
@@ -37,6 +40,9 @@ const keyHistory = computed(() =>
             {{ page.props.flash.status }}
         </div>
 
+        <div class="mb-3">
+            <BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/templates/main" />
+        </div>
         <TemplatesSubnav section="main" />
 
         <div class="flex flex-wrap items-center justify-between gap-3">

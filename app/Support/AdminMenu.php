@@ -32,17 +32,31 @@ class AdminMenu
             ];
         }
 
-        foreach (self::olBotItems() as $item) {
+        $olChildren = [];
+        foreach (self::olBotChildItems() as $item) {
             if (! $user->can($item['permission'])) {
                 continue;
             }
 
-            $items[] = [
+            $olChildren[] = [
                 'key' => $item['key'],
                 'title' => $item['title'],
                 'icon' => $item['icon'] ?? null,
                 'href' => $item['href'],
             ];
+        }
+
+        if ($olChildren !== []) {
+            $items[] = [
+                'key' => 'ol-bot',
+                'title' => 'OL Bot',
+                'icon' => '🤖',
+                'href' => $olChildren[0]['href'],
+            ];
+
+            foreach ($olChildren as $child) {
+                $items[] = $child;
+            }
         }
 
         return $items;
@@ -69,35 +83,57 @@ class AdminMenu
     }
 
     /**
-     * OL Bot menu definitions with required permissions.
+     * Nested OL Bot pages (shown under single OL Bot parent in sidebar).
      *
      * @return list<array{key: string, title: string, icon: string, href: string, permission: string}>
      */
-    public static function olBotItems(): array
+    public static function olBotChildItems(): array
     {
         return [
             [
                 'key' => 'ol-bot-analytics',
-                'title' => 'OL Analytics',
+                'title' => 'Analytics',
                 'icon' => '📊',
                 'href' => '/ol-bot/analytics',
                 'permission' => 'ol-bot.analytics',
             ],
             [
                 'key' => 'ol-bot-catalog',
-                'title' => 'OL Catalog',
+                'title' => 'Catalog',
                 'icon' => '🏠',
                 'href' => '/ol-bot/analytics?tab=catalog',
                 'permission' => 'ol-bot.catalog',
             ],
             [
                 'key' => 'ol-bot-templates',
-                'title' => 'OL Templates',
+                'title' => 'Templates',
                 'icon' => '🤖',
                 'href' => '/ol-bot/templates',
                 'permission' => 'ol-bot.templates',
             ],
+            [
+                'key' => 'ol-bot-bots',
+                'title' => 'Bots',
+                'icon' => '🧩',
+                'href' => '/ol-bot/bots',
+                'permission' => 'ol-bot.templates',
+            ],
+            [
+                'key' => 'ol-bot-sandbox',
+                'title' => 'Sandbox',
+                'icon' => '🧪',
+                'href' => '/ol-bot/sandbox',
+                'permission' => 'ol-bot.templates',
+            ],
         ];
+    }
+
+    /**
+     * @return list<array{key: string, title: string, icon: string, href: string, permission: string}>
+     */
+    public static function olBotItems(): array
+    {
+        return self::olBotChildItems();
     }
 
     /**
@@ -107,7 +143,7 @@ class AdminMenu
     {
         $names = array_map(
             static fn (array $item): string => $item['permission'],
-            self::olBotItems(),
+            self::olBotChildItems(),
         );
         $names[] = 'ol-bot.templates.edit';
 

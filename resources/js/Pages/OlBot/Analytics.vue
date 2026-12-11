@@ -2,6 +2,7 @@
 import { Link, router } from '@inertiajs/vue3';
 import { computed, ref, watch } from 'vue';
 import OlBotLayout from './OlBotLayout.vue';
+import BotSwitcher from './components/BotSwitcher.vue';
 import { useOlBotI18n } from './composables/useOlBotI18n';
 import { formatCredits } from './utils/credits';
 
@@ -20,6 +21,8 @@ const props = defineProps({
     catalogCount: { type: Number, default: 0 },
     quotaReport: { type: Object, default: null },
     localUsage: { type: Object, default: null },
+    currentBot: { type: Object, default: null },
+    bots: { type: Array, default: () => [] },
 });
 
 const { t, formatDateTime } = useOlBotI18n();
@@ -136,6 +139,9 @@ const quota = computed(() => props.quotaReport?.quota || null);
         :subtitle="subtitle"
         :active-key="activeKey"
     >
+        <div class="mb-3">
+            <BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/analytics" />
+        </div>
         <div class="flex flex-wrap gap-1.5">
             <button
                 type="button"
@@ -382,7 +388,7 @@ const quota = computed(() => props.quotaReport?.quota || null);
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     class="ui-link"
-                                >AE</a>
+                                >{{ String(currentBot?.portal_code || 'link').toUpperCase() }}</a>
                                 <span v-else class="text-ink-muted">—</span>
                             </td>
                         </tr>

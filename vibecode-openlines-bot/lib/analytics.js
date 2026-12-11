@@ -8,14 +8,16 @@ export async function upsertChat(row) {
   if (!getPool()) return;
   await query(
     `INSERT INTO ol_bot_chats
-      (chat_id, dialog_id, deal_id, started_at, ended_at, messages_count, duration_sec,
+      (portal_id, bot_id, chat_id, dialog_id, deal_id, started_at, ended_at, messages_count, duration_sec,
        first_response_sec, avg_response_sec, max_response_sec, escalated, escalate_reason,
-       escalate_bucket, credits, tags, category, line_id)
+       escalate_bucket, credits, tags, category, line_id, is_sandbox)
      VALUES
-      (:chat_id, :dialog_id, :deal_id, :started_at, :ended_at, :messages_count, :duration_sec,
+      (:portal_id, :bot_id, :chat_id, :dialog_id, :deal_id, :started_at, :ended_at, :messages_count, :duration_sec,
        :first_response_sec, :avg_response_sec, :max_response_sec, :escalated, :escalate_reason,
-       :escalate_bucket, :credits, :tags, :category, :line_id)
+       :escalate_bucket, :credits, :tags, :category, :line_id, :is_sandbox)
      ON DUPLICATE KEY UPDATE
+       portal_id=COALESCE(VALUES(portal_id), portal_id),
+       bot_id=COALESCE(VALUES(bot_id), bot_id),
        dialog_id=COALESCE(VALUES(dialog_id), dialog_id),
        deal_id=COALESCE(VALUES(deal_id), deal_id),
        ended_at=VALUES(ended_at),
@@ -29,12 +31,90 @@ export async function upsertChat(row) {
        escalate_bucket=VALUES(escalate_bucket),
        credits=VALUES(credits),
        tags=VALUES(tags),
-       category=VALUES(category)`,
+       category=VALUES(category),
+       is_sandbox=VALUES(is_sandbox)`,
     {
       ...row,
+      portal_id: row.portal_id != null && row.portal_id !== '' ? Number(row.portal_id) : null,
+      bot_id: row.bot_id != null && row.bot_id !== '' ? Number(row.bot_id) : null,
       deal_id: row.deal_id != null && row.deal_id !== '' ? String(row.deal_id) : null,
+      is_sandbox: row.is_sandbox ? 1 : 0,
     },
   );
+}
+
+/**
+ * Persist one sandbox turn (user + assistant) without OL/CRM side effects.
+ *
+ * @param {object} payload
+ * @returns {Promise<void>}
+ */
+export async function persistSandboxTurn(payload) {
+  if (!getPool()) return;
+  const chatId = String(payload.chatId || '');
+  const dialogId = String(payload.dialogId || '');
+  if (!chatId) return;
+
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const existing = await query(
+    `SELECT started_at, first_response_sec, messages_count
+     FROM ol_bot_chats
+     WHERE chat_id = :chat_id
+     LIMIT 1`,
+    { chat_id: chatId },
+  );
+  const prev = Array.isArray(existing) ? existing[0] : null;
+  const prevCount = Number(prev?.messages_count || 0);
+  const responseSec = payload.responseSec == null ? null : Number(payload.responseSec);
+  const firstResponse =
+    prev?.first_response_sec != null
+      ? Number(prev.first_response_sec)
+      : responseSec;
+
+  await upsertChat({
+    portal_id: payload.portalId,
+    bot_id: payload.botId,
+    chat_id: chatId,
+    dialog_id: dialogId,
+    deal_id: null,
+    started_at: prev?.started_at || now,
+    ended_at: now,
+    messages_count: prevCount + 2,
+    duration_sec: null,
+    first_response_sec: firstResponse,
+    avg_response_sec: responseSec,
+    max_response_sec: responseSec,
+    escalated: Boolean(payload.escalated),
+    escalate_reason: payload.escalateReason || null,
+    escalate_bucket: null,
+    credits: 0,
+    tags: payload.tags || null,
+    category: payload.category || null,
+    line_id: null,
+    is_sandbox: true,
+  });
+
+  await insertMessage({
+    chat_id: chatId,
+    dialog_id: dialogId,
+    role: 'user',
+    body: String(payload.userText || '').slice(0, 5000),
+    response_sec: null,
+    credits: 0,
+    meta_json: null,
+    created_at: now,
+  });
+
+  await insertMessage({
+    chat_id: chatId,
+    dialog_id: dialogId,
+    role: 'assistant',
+    body: String(payload.reply || '').slice(0, 5000),
+    response_sec: responseSec,
+    credits: 0,
+    meta_json: payload.meta ? JSON.stringify(payload.meta) : null,
+    created_at: now,
+  });
 }
 
 /**

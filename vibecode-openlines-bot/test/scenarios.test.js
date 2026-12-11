@@ -14,6 +14,9 @@ import {
 } from '../lib/scenarios.js';
 import { executeTool } from '../lib/tools.js';
 import { unitFitsMoveIn } from '../lib/searchApartment.js';
+import { warmTestHandbooks } from './helpers.js';
+
+warmTestHandbooks();
 
 test('room request ignores N-bedroom apartments', () => {
   assert.equal(looksLikeRoomRequest('I want a master-room from 20 november'), true);

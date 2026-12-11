@@ -1,18 +1,11 @@
 import { refreshCatalogFromApi } from './catalog.js';
 
 /**
- * @returns {Promise<object>}
+ * Refresh catalog for a bot that has catalog_source=colife_ae|colife_hk.
+ *
+ * @param {number} botId
+ * @returns {Promise<{ ok: boolean, count: number, path: string, updatedAt: string, error?: string, filters?: object }>}
  */
-export async function refreshCatalogKb() {
-  const result = await refreshCatalogFromApi();
-  return {
-    ok: result.ok,
-    path: result.path,
-    chars: result.count || 0,
-    urls: ['tilda://storepart/159370973241', 'tilda://storepart/102753062141'],
-    updatedAt: result.updatedAt,
-    error: result.error,
-    count: result.count,
-    filters: result.filters,
-  };
+export async function refreshCatalogKb(botId) {
+  return refreshCatalogFromApi(Number(botId));
 }

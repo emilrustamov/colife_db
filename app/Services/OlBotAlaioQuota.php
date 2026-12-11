@@ -36,7 +36,7 @@ class OlBotAlaioQuota
      *
      * @return array<string, mixed>
      */
-    public function report(string $period = 'day'): array
+    public function report(int $botId, string $period = 'day'): array
     {
         $period = array_key_exists($period, self::PERIOD_DAYS) ? $period : 'day';
         $days = self::PERIOD_DAYS[$period];
@@ -44,7 +44,7 @@ class OlBotAlaioQuota
         $base = (string) config('ol_bot.vibe_api_base');
 
         if ($apiKey === '' || $base === '') {
-            return $this->emptyReport($period, 'missing_api_key');
+            return $this->emptyReport($botId, $period, 'missing_api_key');
         }
 
         try {
@@ -59,7 +59,7 @@ class OlBotAlaioQuota
             ])->timeout(20)->get($base.'/ai/quota');
 
             if (! $usageResponse->successful() || ! $quotaResponse->successful()) {
-                return $this->emptyReport($period, 'api_http_error');
+                return $this->emptyReport($botId, $period, 'api_http_error');
             }
 
             $usageBody = $usageResponse->json();
@@ -75,7 +75,7 @@ class OlBotAlaioQuota
             $calls = (int) ($totals['calls'] ?? 0);
             $cost = (float) ($totals['cost'] ?? 0);
             $paidEstimate = $this->estimatePaidUsd($promptTokens, $completionTokens);
-            $modelId = $this->activeModel();
+            $modelId = $this->activeModel($botId);
             $isFree = $this->isFreeModel($modelId) || $cost <= 0.0;
 
             $pctUsed = (float) ($quota['pctUsed'] ?? 0);
@@ -83,7 +83,7 @@ class OlBotAlaioQuota
             $dayPct = (float) data_get($pacing, 'day.pctUsed', 0);
             $weekPct = (float) data_get($pacing, 'week.pctUsed', 0);
 
-            $catalog = collect($this->listModels(false)['models'] ?? [])->keyBy('id');
+            $catalog = collect($this->listModels($botId, false)['models'] ?? [])->keyBy('id');
             $usageById = [];
             foreach ($byModel as $row) {
                 if (! is_array($row)) {
@@ -173,7 +173,7 @@ class OlBotAlaioQuota
         } catch (Throwable $e) {
             Log::warning('ol_bot.alaio_quota_failed', ['error' => $e->getMessage()]);
 
-            return $this->emptyReport($period, 'api_exception');
+            return $this->emptyReport($botId, $period, 'api_exception');
         }
     }
 
@@ -182,9 +182,9 @@ class OlBotAlaioQuota
      *
      * @return array{ok: bool, error: ?string, models: list<array<string, mixed>>, active: string}
      */
-    public function listModels(bool $chatOnly = true): array
+    public function listModels(int $botId, bool $chatOnly = true): array
     {
-        $active = $this->activeModel();
+        $active = $this->activeModel($botId);
         $apiKey = $this->apiKey();
         $base = (string) config('ol_bot.vibe_api_base');
         if ($apiKey === '' || $base === '') {
@@ -254,10 +254,13 @@ class OlBotAlaioQuota
         }
     }
 
-    public function activeModel(): string
+    /**
+     * Active AI model for a bot.
+     */
+    public function activeModel(int $botId): string
     {
         return (string) (
-            OlBotSetting::getValue('ai_model')
+            OlBotSetting::getValue($botId, 'ai_model')
             ?: config('ol_bot.ai_model')
             ?: 'bitrix/bitrixgpt-5.5-thinking'
         );
@@ -266,19 +269,19 @@ class OlBotAlaioQuota
     /**
      * Persist active model if it exists in Alaio catalog.
      */
-    public function setActiveModel(string $modelId): array
+    public function setActiveModel(int $botId, string $modelId): array
     {
         $modelId = trim($modelId);
-        $catalog = $this->listModels(false);
+        $catalog = $this->listModels($botId, false);
         $allowed = collect($catalog['models'] ?? [])->pluck('id')->all();
         if ($modelId === '' || ($catalog['ok'] && $allowed !== [] && ! in_array($modelId, $allowed, true))) {
-            return ['ok' => false, 'error' => 'unknown_model', 'model' => $this->activeModel()];
+            return ['ok' => false, 'error' => 'unknown_model', 'model' => $this->activeModel($botId)];
         }
         if (in_array($modelId, self::NON_CHAT_MODELS, true)) {
-            return ['ok' => false, 'error' => 'not_chat_model', 'model' => $this->activeModel()];
+            return ['ok' => false, 'error' => 'not_chat_model', 'model' => $this->activeModel($botId)];
         }
 
-        OlBotSetting::setValue('ai_model', $modelId);
+        OlBotSetting::setValue($botId, 'ai_model', $modelId);
 
         return ['ok' => true, 'error' => null, 'model' => $modelId];
     }
@@ -286,14 +289,14 @@ class OlBotAlaioQuota
     /**
      * @return array<string, mixed>
      */
-    private function emptyReport(string $period, string $error): array
+    private function emptyReport(int $botId, string $period, string $error): array
     {
         return [
             'ok' => false,
             'error' => $error,
             'period' => $period,
             'days' => self::PERIOD_DAYS[$period] ?? 1,
-            'model' => $this->activeModel(),
+            'model' => $this->activeModel($botId),
             'usage' => null,
             'quota' => null,
             'byModel' => [],

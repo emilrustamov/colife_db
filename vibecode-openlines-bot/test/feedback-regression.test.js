@@ -10,6 +10,9 @@ import {
   isRobotOnlyMessage,
   languageSourceText,
 } from '../lib/scenarios.js';
+import { expectedMoveInDdMm, warmTestHandbooks } from './helpers.js';
+
+warmTestHandbooks();
 
 const robot = (unit) =>
   `[B]Отправлено роботом[/B] Hello, my name is Elizabeth, I am Colife Dubai manager! We have received your apartment request from Bayut for unit ${unit} Please confirm us if we should keep your request open and continue processing it. | [Yes] | [No, thanks]`;
@@ -61,19 +64,19 @@ test('feedback #4 out_of_budget language and fields', () => {
     'Want to start contract by 22 nov and 5000 max budget for 4 months monthly payement',
   ]);
   assert.equal(s.language, 'en');
-  assert.equal(s.routingMoveInDate, '22-11-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(22, 11));
   assert.equal(s.budget, 5000);
 });
 
 test('feedback #5 postponed date not poisoned by unit 7.1', () => {
   const s = run([`${robot('7.1')} Yes`, '15 декабря']);
-  assert.equal(s.routingMoveInDate, '15-12-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(15, 12));
   assert.equal(s.activeScenario, 'postponed');
 });
 
-test('feedback #6 dec 29 not year 2027', () => {
+test('feedback #6 dec 29 not year 2027 when still upcoming', () => {
   const s = run([`${robot('990.1')} Yes`, 'english please 29 dec', 'for 1 month']);
-  assert.equal(s.routingMoveInDate, '29-12-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(29, 12));
   assert.equal(s.extras.leaveSnapshot.stay_duration, '1_month');
 });
 
@@ -84,7 +87,7 @@ test('feedback #7 nov 23 not poisoned by unit 853.1', () => {
     'english 3 month',
     'for 6 month what price?',
   ]);
-  assert.equal(s.routingMoveInDate, '23-11-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(23, 11));
   assert.equal(s.period, 6);
   assert.equal(s.language, 'en');
 });
@@ -98,7 +101,7 @@ test('feedback #8 sharing master-room', () => {
   assert.equal(s.activeScenario, 'sharing');
   assert.equal(s.apartmentType, 'room');
   assert.equal(s.budget, 4000);
-  assert.equal(s.routingMoveInDate, '20-11-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(20, 11));
 });
 
 test('feedback #9 short-term weekly stay 1-14 days', () => {
@@ -131,7 +134,7 @@ test('feedback #11 1 bedroom is not sharing', () => {
   assert.notEqual(s.activeScenario, 'sharing');
   assert.equal(s.apartmentType, '1_bedroom');
   assert.equal(s.budget, 13000);
-  assert.equal(s.routingMoveInDate, '07-12-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(7, 12));
 });
 
 test('feedback #12 2br and 2-3 month does not rewrite move-in', () => {
@@ -142,7 +145,7 @@ test('feedback #12 2br and 2-3 month does not rewrite move-in', () => {
     '2-3 month 18000',
   ]);
   assert.equal(s.apartmentType, '2_bedroom');
-  assert.equal(s.routingMoveInDate, '19-11-2026');
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(19, 11));
   assert.equal(s.budget, 18000);
   assert.equal(s.period, 3);
 });

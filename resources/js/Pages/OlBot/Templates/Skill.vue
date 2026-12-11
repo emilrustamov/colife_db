@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { Link, usePage } from '@inertiajs/vue3';
 import OlBotLayout from '../OlBotLayout.vue';
+import BotSwitcher from '../components/BotSwitcher.vue';
 import { useOlBotI18n } from '../composables/useOlBotI18n';
 import FunctionsPicker from './components/FunctionsPicker.vue';
 import InstructionEditor from './components/InstructionEditor.vue';
@@ -12,6 +13,8 @@ const props = defineProps({
     scope: { type: Object, required: true },
     toolCatalog: { type: Array, default: () => [] },
     history: { type: Array, default: () => [] },
+    currentBot: { type: Object, default: null },
+    bots: { type: Array, default: () => [] },
 });
 
 const page = usePage();
@@ -34,6 +37,9 @@ const showFunctions = computed(() => props.scope.name !== 'operator_summary');
             {{ page.props.flash.status }}
         </div>
 
+        <div class="mb-3">
+            <BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/templates/skills" />
+        </div>
         <TemplatesSubnav section="skills" />
 
         <div class="flex flex-wrap items-center justify-between gap-3">
