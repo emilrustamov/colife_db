@@ -153,13 +153,17 @@ async function sendTurn() {
         const body = await res.json().catch(() => ({}));
         if (!res.ok || body.ok === false) {
             error.value = String(body.message || body.error || `HTTP ${res.status}`);
-            messages.value.push({
-                id: `e-${Date.now()}`,
-                role: 'system',
-                body: error.value,
-                meta: null,
-                response_sec: null,
-            });
+            const isGatewayTimeout = res.status === 504
+                || /HTTP\s*504|gateway timeout|timed?\s*out/i.test(error.value);
+            if (!isGatewayTimeout) {
+                messages.value.push({
+                    id: `e-${Date.now()}`,
+                    role: 'system',
+                    body: error.value,
+                    meta: null,
+                    response_sec: null,
+                });
+            }
             return;
         }
         messages.value.push({

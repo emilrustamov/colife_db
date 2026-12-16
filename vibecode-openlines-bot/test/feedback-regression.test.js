@@ -69,8 +69,8 @@ test('feedback #4 out_of_budget language and fields', () => {
 });
 
 test('feedback #5 postponed date not poisoned by unit 7.1', () => {
-  const s = run([`${robot('7.1')} Yes`, '15 декабря']);
-  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(15, 12));
+  const s = run([`${robot('7.1')} Yes`, '15 мая 2027']);
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(15, 5));
   assert.equal(s.activeScenario, 'postponed');
 });
 
@@ -95,13 +95,13 @@ test('feedback #7 nov 23 not poisoned by unit 853.1', () => {
 test('feedback #8 sharing master-room', () => {
   const s = run([
     'Dubai',
-    'I want to rent master-room from 20 november',
+    'I want to rent master-room from 25 december',
     '3 month and 4k',
   ]);
   assert.equal(s.activeScenario, 'sharing');
   assert.equal(s.apartmentType, 'room');
   assert.equal(s.budget, 4000);
-  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(20, 11));
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(25, 12));
 });
 
 test('feedback #9 short-term weekly stay 1-14 days', () => {
@@ -151,33 +151,41 @@ test('feedback #12 2br and 2-3 month does not rewrite move-in', () => {
 });
 
 test('feedback #13 immediate 4000 below catalog min → out_of_budget', () => {
-  setApartmentsCache([
-    {
-      uid: 'min1',
-      apartmentId: 1,
-      title: 'Studio min',
-      link: 'https://colife.ae/x',
-      area: 'JVC',
-      type: 'Studio',
-      rentType: 'R2R',
-      category: 'A',
-      priceUnit: 'month',
-      price: 5799,
-      priceVariants: [{ period: '1 month', price: '5799' }],
-      text: 'Studio',
-      availableFrom: 'Now',
-    },
-  ]);
-  const s = run(['Need to move immediately 4000']);
-  assert.equal(s.budget, 4000);
-  assert.equal(s.extras.days_to_checkin, 0);
-  assert.equal(s.planningToMove, 'urgent');
-  assert.equal(s.activeScenario, 'out_of_budget');
-  assert.equal(s.category, 'out_of_budget');
+  setApartmentsCache(
+    [
+      {
+        uid: 'min1',
+        apartmentId: 1,
+        title: 'Studio min',
+        link: 'https://colife.ae/x',
+        area: 'JVC',
+        type: 'Studio',
+        rentType: 'R2R',
+        category: 'A',
+        priceUnit: 'month',
+        price: 5799,
+        priceVariants: [{ period: '1 month', price: '5799' }],
+        text: 'Studio',
+        availableFrom: 'Now',
+      },
+    ],
+    1,
+  );
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  for (const text of ['Need to move immediately 4000']) {
+    if (!isRobotOnlyMessage(text)) hydrateStateFromText(state, text);
+  }
+  enrichStateForLeave(state);
+  assert.equal(state.budget, 4000);
+  assert.equal(state.extras.days_to_checkin, 0);
+  assert.equal(state.planningToMove, 'urgent');
+  assert.equal(state.activeScenario, 'out_of_budget');
+  assert.equal(state.category, 'out_of_budget');
 });
 
 test('asap and immediately share urgent bucket (0 days)', () => {
-  setApartmentsCache([]);
+  setApartmentsCache([], 1);
   const asap = run(['Need to move asap 9000']);
   assert.equal(asap.extras.days_to_checkin, 0);
   assert.equal(asap.planningToMove, 'urgent');

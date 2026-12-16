@@ -84,7 +84,15 @@ class TenantContractService
             if ($this->shouldArchive($contractData, $projectName)) {
                 $externalId = (string) ($contractData['id'] ?? $bitrixId);
                 $existingArchive = $this->almaApi->tenantByExternalId($externalId);
-                if ($existingArchive !== null && BridgeSupport::isAlmaContractArchived($existingArchive)) {
+                if ($existingArchive === null) {
+                    BridgeSupport::log()->info(BridgeSupport::trans('log.contract_archive_missing', [], $projectName), [
+                        'contract_id' => $bitrixId,
+                        'project' => $projectName,
+                    ]);
+
+                    return ['method' => 'ARCHIVE', 'external_id' => $externalId, 'skipped' => true, 'reason' => 'not_in_alma'];
+                }
+                if (BridgeSupport::isAlmaContractArchived($existingArchive)) {
                     BridgeSupport::log()->info(BridgeSupport::trans('log.contract_already_archived', [], $projectName), [
                         'contract_id' => $bitrixId,
                         'project' => $projectName,
@@ -102,11 +110,26 @@ class TenantContractService
                         'contract_id' => $bitrixId,
                         'project' => $projectName,
                     ]);
+
+                    return ['method' => 'ARCHIVE', 'external_id' => $externalId];
                 }
                 BridgeSupport::log()->info(BridgeSupport::trans('log.contract_archived', [], $projectName), [
                     'contract_id' => $bitrixId,
                     'project' => $projectName,
                 ]);
+                try {
+                    BridgeSupport::addCrmTimelineComment(
+                        $bitrix,
+                        $contractTypeId,
+                        $bitrixId,
+                        BridgeSupport::formatContractArchiveStageComment($projectName)
+                    );
+                } catch (Throwable $commentError) {
+                    BridgeSupport::log()->warning(BridgeSupport::trans('log.contract_comment_failed', [], $projectName), [
+                        'contract_id' => $bitrixId,
+                        'error' => $commentError->getMessage(),
+                    ]);
+                }
 
                 return ['method' => 'ARCHIVE', 'external_id' => $externalId];
             }

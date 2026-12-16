@@ -1,5 +1,6 @@
 import olBotConfig from '../config/ol-bot.js';
 import { loadCrmHandbook } from './handbook.js';
+import { normalizeMoveInDate } from './searchApartment.js';
 import { enrichStateForLeave } from './scenarios.js';
 import { getBotSetting, getBotSettingJson } from './settings.js';
 
@@ -273,7 +274,11 @@ export async function writeMoveInDate(state, moveInDateDdMmYyyy) {
   const webhook = await resolveWebhook(state);
   const fields = await resolveFields(state);
   const dealId = await ensureDeal(state, 'OL Bot move-in');
-  const bitrixDate = toBitrixDate(moveInDateDdMmYyyy);
+  const normalized = normalizeMoveInDate(moveInDateDdMmYyyy);
+  if (!normalized) return { ok: false, error: 'bad_date', dealId: dealId || '' };
+  state.savedMoveInDate = normalized;
+  state.routingMoveInDate = normalized;
+  const bitrixDate = toBitrixDate(normalized);
   if (!bitrixDate) return { ok: false, error: 'bad_date', dealId };
   const result = await updateDealFields(dealId, { [fields.moveInDate]: bitrixDate }, webhook);
   state.extras.lastCrmWrite = { at: new Date().toISOString(), kind: 'move_in_date', ...result, date: bitrixDate };
@@ -340,10 +345,14 @@ export async function writeLeaveSnapshot(state) {
     );
     if (id) fields[fieldsMap.category] = id;
   }
-  const moveIn = state.savedMoveInDate || state.routingMoveInDate;
+  let moveIn = state.savedMoveInDate || state.routingMoveInDate;
   if (moveIn) {
-    const d = toBitrixDate(moveIn);
-    if (d) fields[fieldsMap.moveInDate] = d;
+    moveIn = normalizeMoveInDate(moveIn);
+    if (moveIn) {
+      state.savedMoveInDate = moveIn;
+      const d = toBitrixDate(moveIn);
+      if (d) fields[fieldsMap.moveInDate] = d;
+    }
   }
 
   const result = await updateDealFields(dealId, fields, webhook);

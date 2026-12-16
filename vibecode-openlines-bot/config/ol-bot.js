@@ -2,7 +2,7 @@
  * Product / routing knobs (not secrets — secrets stay in .env).
  */
 export default {
-  postponedFromDate: '2026-12-10',
+  postponedFromDate: '2027-04-01',
   search: {
     maxResults: 3,
     priceFlex: 1.3,

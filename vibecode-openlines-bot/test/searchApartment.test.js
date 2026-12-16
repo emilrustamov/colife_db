@@ -7,7 +7,11 @@ import {
   extractDaysToCheckin,
   extractSearchArgs,
   getPriceToCheck,
+  normalizeMoveInDate,
+  parseIsoDate,
+  periodCoveredByLadder,
   searchApartments,
+  unitFitsMoveIn,
 } from '../lib/searchApartment.js';
 import { getMinPrice } from '../lib/tools.js';
 import { expectedDaysUntil, warmTestHandbooks } from './helpers.js';
@@ -66,7 +70,7 @@ const sample = [
   },
 ];
 
-setApartmentsCache(sample);
+setApartmentsCache(sample, 1);
 
 test('extracts area/type/price', () => {
   const args = extractSearchArgs('Looking for studio in JVC under 7000 AED');
@@ -119,7 +123,12 @@ test('does not treat unit SKUs as calendar dates', () => {
   assert.equal(extractDaysToCheckin('unit 7.1'), undefined);
   assert.equal(extractDaysToCheckin('unit 853.1 Please confirm'), undefined);
   assert.equal(extractDaysToCheckin('107.1'), undefined);
-  assert.ok(extractDaysToCheckin('15.12.2026') != null);
+  const future = new Date();
+  future.setDate(future.getDate() + 20);
+  const dd = String(future.getDate()).padStart(2, '0');
+  const mm = String(future.getMonth() + 1).padStart(2, '0');
+  const yyyy = future.getFullYear();
+  assert.ok(extractDaysToCheckin(`${dd}.${mm}.${yyyy}`) != null);
   assert.ok(extractDaysToCheckin('15/12') != null);
   assert.ok(extractDaysToCheckin('06.01') != null);
   assert.ok(extractDaysToCheckin('from 06.01 to 28.02') != null);
@@ -191,9 +200,170 @@ test('get_min_price and ladder use period, not scalar month only', () => {
   assert.equal(getPriceToCheck(ladder, 12), 5499);
   assert.equal(getPriceToCheck(ladder, null), 5499);
 
-  assert.equal(getMinPrice([0], null, 1).min_price, 6599);
-  assert.equal(getMinPrice([0], null, 12).min_price, 5499);
-  assert.equal(getMinPrice([0], null, null).min_price, 5499);
+  assert.equal(getMinPrice([0], 1, 1).min_price, 6599);
+  assert.equal(getMinPrice([0], 1, 12).min_price, 5499);
+  assert.equal(getMinPrice([0], 1, null).min_price, 5499);
+});
+
+test('HK period ranges match stay length, not first edition only', () => {
+  const ladder = convertPriceVariants({
+    priceUnit: 'month',
+    price: 14400,
+    priceVariants: [
+      { period: '6-12 months', price: '14400' },
+      { period: '1-2 months', price: '15400' },
+      { period: '3-5 months', price: '16400' },
+    ],
+  });
+  assert.equal(getPriceToCheck(ladder, 1), 15400);
+  assert.equal(getPriceToCheck(ladder, 2), 15400);
+  assert.equal(getPriceToCheck(ladder, 4), 16400);
+  assert.equal(getPriceToCheck(ladder, 8), 14400);
+  assert.equal(getPriceToCheck(ladder, null), 14400);
+});
+
+test('HK 72.1 five months is 3-5 band, not 6-12 promo', () => {
+  const item = {
+    priceUnit: 'month',
+    price: 9520,
+    priceVariants: [
+      { period: '1-2 months', price: '9520' },
+      { period: '3-5 months', price: '10320' },
+      { period: '6-12 months', price: '8720' },
+    ],
+  };
+  const ladder = convertPriceVariants(item);
+  assert.equal(getPriceToCheck(ladder, 5), 10320);
+  assert.equal(getPriceToCheck(ladder, 6), 8720);
+  assert.notEqual(getPriceToCheck(ladder, 5), 8720);
+});
+
+test('badge availableFrom dates parse for move-in fit', () => {
+  assert.ok(parseIsoDate('From 7 January'));
+  assert.ok(parseIsoDate('Now'));
+  assert.ok(parseIsoDate('Immediately'));
+  assert.ok(parseIsoDate('November'));
+  assert.ok(parseIsoDate('Till 21 December'));
+  const fit = unitFitsMoveIn('From 7 January', '15-01-2027');
+  assert.equal(fit.known, true);
+  assert.equal(fit.fits, true);
+  const today = new Date();
+  const todayDd = `${String(today.getDate()).padStart(2, '0')}-${String(today.getMonth() + 1).padStart(2, '0')}-${today.getFullYear()}`;
+  assert.equal(unitFitsMoveIn('November', todayDd).known, true);
+  assert.equal(unitFitsMoveIn('November', todayDd).fits, true);
+  const soon = new Date();
+  soon.setDate(soon.getDate() + 5);
+  const soonDd = `${String(soon.getDate()).padStart(2, '0')}-${String(soon.getMonth() + 1).padStart(2, '0')}-${soon.getFullYear()}`;
+  assert.equal(unitFitsMoveIn('Immediately', soonDd).fits, true);
+  assert.equal(unitFitsMoveIn('Immediately', '15-01-2027').fits, false);
+  assert.equal(unitFitsMoveIn('Immediately', '15-01-2027').reason, 'after_max_window');
+  const inWindow = new Date();
+  inWindow.setDate(inWindow.getDate() + 5);
+  const inWindowDd = `${String(inWindow.getDate()).padStart(2, '0')}-${String(inWindow.getMonth() + 1).padStart(2, '0')}-${inWindow.getFullYear()}`;
+  const pastFrom = unitFitsMoveIn('From 10 December', inWindowDd);
+  assert.equal(pastFrom.known, true);
+  assert.equal(pastFrom.fits, true);
+  const till = parseIsoDate('Till 21 December');
+  const fromDay = parseIsoDate('From 21 December');
+  assert.ok(till && fromDay && till.getTime() > fromDay.getTime());
+});
+
+test('14-day max move-in window from availability', () => {
+  assert.equal(unitFitsMoveIn('26 December', '15-01-2027').fits, false);
+  assert.equal(unitFitsMoveIn('26 December', '15-01-2027').reason, 'after_max_window');
+  assert.equal(unitFitsMoveIn('26 December', '05-01-2027').fits, true);
+  assert.equal(unitFitsMoveIn('From 11 January', '16-01-2027').fits, true);
+  assert.equal(unitFitsMoveIn('From 11 January', '01-01-2027').reason, 'before_available');
+  assert.equal(unitFitsMoveIn('From 7 January', '15-01-2027').fits, true);
+});
+
+test('period outside ladder is not covered and has no price', () => {
+  const onlyOne = convertPriceVariants({
+    priceUnit: 'month',
+    price: 10000,
+    priceVariants: [{ period: '1 month', price: '10000' }],
+  });
+  assert.equal(periodCoveredByLadder(onlyOne, 1), true);
+  assert.equal(periodCoveredByLadder(onlyOne, 3), false);
+  assert.equal(getPriceToCheck(onlyOne, 3), null);
+  assert.equal(getPriceToCheck(onlyOne, 1), 10000);
+});
+
+test('same-day month date is today not next year', () => {
+  const now = new Date();
+  const dd = now.getDate();
+  const months = [
+    'january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december',
+  ];
+  const mon = months[now.getMonth()];
+  assert.equal(extractDaysToCheckin(`${mon} ${dd}`), 0);
+  assert.equal(extractDaysToCheckin(`${dd} ${mon}`), 0);
+});
+
+test('normalizeMoveInDate bumps past years forward', () => {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const pastYear = now.getFullYear() - 1;
+  const bumped = normalizeMoveInDate(`${dd}-${mm}-${pastYear}`);
+  assert.match(String(bumped), new RegExp(`^${dd}-${mm}-${now.getFullYear()}$`));
+  assert.match(String(normalizeMoveInDate('2025-01-10')), /^\d{2}-\d{2}-202[67]$/);
+  const future = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3);
+  const futureDd = `${String(future.getDate()).padStart(2, '0')}-${String(future.getMonth() + 1).padStart(2, '0')}-${future.getFullYear()}`;
+  assert.equal(normalizeMoveInDate(futureDd), futureDd);
+});
+
+test('normalizeMoveInDate resolves tomorrow/сегодня relative words', () => {
+  const tomorrow = normalizeMoveInDate('завтра');
+  const today = normalizeMoveInDate('сегодня');
+  const enTomorrow = normalizeMoveInDate('tomorrow');
+  assert.match(String(tomorrow), /^\d{2}-\d{2}-\d{4}$/);
+  assert.match(String(today), /^\d{2}-\d{2}-\d{4}$/);
+  assert.match(String(enTomorrow), /^\d{2}-\d{2}-\d{4}$/);
+  assert.notEqual(tomorrow, 'завтра');
+  const now = new Date();
+  const expectedToday = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`;
+  assert.equal(today, expectedToday);
+  assert.equal(normalizeMoveInDate('asap please'), null);
+  assert.equal(normalizeMoveInDate('in 3 days'), null);
+  assert.match(String(normalizeMoveInDate('next week')), /^\d{2}-\d{2}-\d{4}$/);
+});
+
+test('searchApartments quotes band price when period known', () => {
+  const hk = [
+    {
+      uid: '72',
+      apartmentId: 72,
+      title: 'Single Room 72.1',
+      link: 'https://colife.hk/x',
+      area: 'HKU',
+      type: 'Single room',
+      rentType: 'R2R',
+      category: 'A',
+      priceUnit: 'month',
+      price: 9520,
+      priceVariants: [
+        { period: '1-2 months', price: '9520' },
+        { period: '3-5 months', price: '10320' },
+        { period: '6-12 months', price: '8720' },
+      ],
+      availableFrom: 'November',
+      text: 'room',
+    },
+  ];
+  const withPeriod = searchApartments(
+    { area: ['HKU'], price: 20000, period: 5, exclude_ids: [] },
+    hk,
+  );
+  assert.equal(withPeriod.apartments[0].apartment.price, 10320);
+  assert.equal(withPeriod.apartments[0].apartment.priceForPeriod, 10320);
+  const noPeriod = searchApartments(
+    { area: ['HKU'], price: 20000, exclude_ids: [] },
+    hk,
+  );
+  assert.equal(noPeriod.apartments[0].apartment.price, 9520);
+  assert.equal(noPeriod.apartments[0].apartment.priceForPeriod, undefined);
 });
 
 test('classify_budget_target target vs out_of_budget', () => {
@@ -241,4 +411,11 @@ test('classify_budget_target target vs out_of_budget', () => {
     sample,
   );
   assert.notEqual(okForYear.category, 'out_of_budget');
+
+  const areaMiss = classifyBudgetTarget(
+    { area: ['Mars'], types: [0], price: 20000, days_to_checkin: 10, exclude_ids: [] },
+    sample,
+  );
+  assert.notEqual(areaMiss.category, 'out_of_budget');
+  assert.equal(areaMiss.hasMatch, false);
 });

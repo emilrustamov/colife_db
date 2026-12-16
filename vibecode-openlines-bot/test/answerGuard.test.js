@@ -1,0 +1,283 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  detectKnownFieldReask,
+  explicitLanguageSwitch,
+  guardMakeAnswer,
+  isLanguageMismatch,
+  nextOobTypeDown,
+  oobApartmentLadderExhausted,
+  oobLeaveGate,
+  sharingLeaveGate,
+  unitFitLeaveGate,
+} from '../lib/answerGuard.js';
+import { createDialogState } from '../lib/state.js';
+import { executeTool } from '../lib/tools.js';
+
+test('nextOobTypeDown walks 3→2→1→studio', () => {
+  assert.equal(nextOobTypeDown([3]), 2);
+  assert.equal(nextOobTypeDown([2]), 1);
+  assert.equal(nextOobTypeDown([1]), 0);
+  assert.equal(nextOobTypeDown([0]), null);
+  assert.equal(nextOobTypeDown([10]), null);
+});
+
+test('guardMakeAnswer blocks re-ask of known period/budget', () => {
+  const state = createDialogState();
+  state.period = 5;
+  state.budget = 12000;
+  state.routingMoveInDate = '20-12-2026';
+  assert.equal(detectKnownFieldReask(state, 'How long are you planning to stay?'), 'period');
+  assert.equal(detectKnownFieldReask(state, 'What is your monthly budget?'), 'budget');
+  assert.equal(detectKnownFieldReask(state, 'When would you like to check in?'), 'move_in');
+  const blocked = guardMakeAnswer(state, 'How long are you planning to stay?', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'reask_known_field');
+});
+
+test('guardMakeAnswer requires links after search and fixes plural for N=1', () => {
+  const state = createDialogState();
+  state.shownLinks = ['https://colife.hk/tproduct/1'];
+  const noLink = guardMakeAnswer(state, 'Here are several options for you.', {
+    searchedThisTurn: true,
+    lastSearchCount: 1,
+  });
+  assert.equal(noLink.ok, false);
+  assert.equal(noLink.error, 'links_required');
+
+  const withLink = guardMakeAnswer(
+    state,
+    'Here are several options for you: https://colife.hk/tproduct/1',
+    { searchedThisTurn: true, lastSearchCount: 1 },
+  );
+  assert.equal(withLink.ok, true);
+  assert.match(withLink.text, /an option/i);
+  assert.doesNotMatch(withLink.text, /several options/i);
+});
+
+test('oobLeaveGate blocks leave before min quote and studio step', async () => {
+  const state = createDialogState();
+  state.activeScenario = 'out_of_budget';
+  state.category = 'out_of_budget';
+  state.types = [1];
+  state.transcript = ['User: too expensive'];
+  assert.equal(oobLeaveGate(state)?.error, 'oob_min_required');
+  state.extras.oobMinQuoted = true;
+  assert.equal(oobLeaveGate(state)?.error, 'oob_ladder');
+  assert.equal(oobApartmentLadderExhausted(state), false);
+  state.types = [10];
+  assert.equal(oobApartmentLadderExhausted(state), false);
+  assert.equal(oobLeaveGate(state)?.error, 'oob_ladder');
+  state.types = [0];
+  state.extras.oobStudioOffered = true;
+  assert.equal(oobLeaveGate(state), null);
+
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const leave = await executeTool(state, 'leave_chat', { reason: 'done' }, runtime);
+  assert.equal(leave.left, true);
+});
+
+test('make_answer tool applies guard', async () => {
+  const state = createDialogState();
+  state.period = 3;
+  const runtime = { pendingAnswers: [], pendingHandoff: null, searchedThisTurn: false };
+  const blocked = await executeTool(
+    state,
+    'make_answer',
+    { text: 'How long are you planning to stay?' },
+    runtime,
+  );
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'reask_known_field');
+  assert.deepEqual(runtime.pendingAnswers, []);
+});
+
+test('language mismatch blocks EN reply when state.language=ru', () => {
+  const state = createDialogState();
+  state.language = 'ru';
+  assert.equal(isLanguageMismatch(state, 'Sure, I can help you find an apartment today.'), true);
+  const blocked = guardMakeAnswer(state, 'Sure, I can help you find an apartment today.', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'language_mismatch');
+  const ok = guardMakeAnswer(state, 'Конечно, помогу подобрать вариант.', {});
+  assert.equal(ok.ok, true);
+});
+
+test('wait-only reply is blocked', () => {
+  const state = createDialogState();
+  const blocked = guardMakeAnswer(state, 'One moment', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'wait_without_action');
+  const mid = guardMakeAnswer(state, 'Конечно. One moment', {});
+  assert.equal(mid.ok, false);
+  assert.equal(mid.error, 'wait_without_action');
+});
+
+test('short EN reply blocked when language=ru', () => {
+  const state = createDialogState();
+  state.language = 'ru';
+  const blocked = guardMakeAnswer(state, 'OK, got it!', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'language_mismatch');
+});
+
+test('RU plural options for N=1 uses unicode boundary', () => {
+  const state = createDialogState();
+  state.shownLinks = ['https://colife.hk/tproduct/1'];
+  const fixed = guardMakeAnswer(
+    state,
+    'Вот несколько вариантов: https://colife.hk/tproduct/1',
+    { searchedThisTurn: true, lastSearchCount: 1 },
+  );
+  assert.equal(fixed.ok, true);
+  assert.match(fixed.text, /вариант/i);
+  assert.doesNotMatch(fixed.text, /несколько\s+вариант/i);
+});
+
+test('fitsMoveIn false blocks fit claims and leave', async () => {
+  const state = createDialogState();
+  state.language = 'ru';
+  state.unitNumber = '72.1';
+  state.unitLookupStatus = 'found';
+  state.extras.unitQuote = {
+    fitsMoveIn: false,
+    availableFrom: '2026-12-20',
+    maxMoveIn: '03-01-2027',
+    fitReason: 'before_available',
+  };
+  state.transcript = ['User: завтра'];
+  const claim = guardMakeAnswer(state, 'Да, вы можете заехать завтра.', {});
+  assert.equal(claim.ok, false);
+  assert.equal(claim.error, 'unit_fit_false_claim');
+  assert.equal(unitFitLeaveGate(state)?.error, 'unit_fit_block');
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const leave = await executeTool(state, 'leave_chat', { reason: 'show' }, runtime);
+  assert.equal(leave.blocked, true);
+  assert.equal(leave.error, 'unit_fit_block');
+});
+
+test('sharingLeaveGate requires residents unless scripted reason', async () => {
+  const state = createDialogState();
+  state.activeScenario = 'sharing';
+  state.category = 'sharing';
+  state.transcript = ['User: master room'];
+  assert.equal(sharingLeaveGate(state)?.error, 'sharing_residents_required');
+  assert.equal(sharingLeaveGate(state, 'передаю специалисту по sharing'), null);
+  state.residents = 'alone';
+  assert.equal(sharingLeaveGate(state), null);
+  state.residents = null;
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const leave = await executeTool(state, 'leave_chat', { reason: 'early' }, runtime);
+  assert.equal(leave.blocked, true);
+  assert.equal(leave.error, 'sharing_residents_required');
+  const invented = await executeTool(
+    state,
+    'leave_chat',
+    { reason: 'early', residents: 'alone' },
+    runtime,
+  );
+  assert.equal(invented.blocked, true);
+  assert.equal(invented.error, 'sharing_residents_required');
+  const scripted = await executeTool(
+    state,
+    'leave_chat',
+    { reason: 'передаю специалисту по sharing' },
+    runtime,
+  );
+  assert.equal(scripted.left, true);
+});
+
+test('tenantIssue blocks qualify questions', () => {
+  const state = createDialogState();
+  state.language = 'ru';
+  state.extras.tenantIssue = true;
+  state.activeScenario = 'non_target';
+  const blocked = guardMakeAnswer(state, 'Когда планируете заезд?', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'tenant_no_qualify');
+});
+
+test('handoff notice covers передаю менеджеру', async () => {
+  const state = createDialogState();
+  state.budget = 7000;
+  state.period = 3;
+  state.transcript = ['User: hi'];
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const blocked = await executeTool(
+    state,
+    'make_answer',
+    { text: 'Передаю вас менеджеру Colife.' },
+    runtime,
+  );
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.error, 'search_required');
+});
+
+test('RU wait минутку and move-in hyphen false fit', () => {
+  const state = createDialogState();
+  assert.equal(guardMakeAnswer(state, 'Минутку', {}).error, 'wait_without_action');
+  state.extras.unitQuote = { fitsMoveIn: false, availableFrom: '2026-12-20', maxMoveIn: '03-01-2027' };
+  assert.equal(
+    guardMakeAnswer(state, 'Yes, you can move-in tomorrow.', {}).error,
+    'unit_fit_false_claim',
+  );
+});
+
+test('periodSupported false blocks fit claims', () => {
+  const state = createDialogState();
+  state.language = 'en';
+  state.period = 3;
+  state.extras.unitQuote = {
+    fitsMoveIn: true,
+    periodSupported: false,
+    periodMonths: 3,
+    priceVariants: [{ period: '1 month', price: '10000' }],
+  };
+  const blocked = guardMakeAnswer(state, 'This stay fits — you can rent for 3 months.', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'unit_period_false_claim');
+});
+
+test('area ask is forbidden', () => {
+  const state = createDialogState();
+  state.language = 'ru';
+  const blocked = guardMakeAnswer(state, 'Какой район вас интересует?', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'area_ask_forbidden');
+});
+
+test('oob make_answer must include budget gap numbers', () => {
+  const state = createDialogState();
+  state.language = 'ru';
+  state.activeScenario = 'out_of_budget';
+  state.category = 'out_of_budget';
+  state.budget = 5000;
+  state.extras.oobMinQuoted = true;
+  state.extras.lastMinPrice = 8000;
+  const blocked = guardMakeAnswer(state, 'Бюджета мало, давайте рассмотрим другие типы.', {});
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'oob_gap_required');
+  const ok = guardMakeAnswer(state, 'Минимум в каталоге 8000, нужно +3000 к бюджету.', {});
+  assert.equal(ok.ok, true);
+  assert.equal(state.extras.oobGapTold, true);
+});
+
+test('language switches only on explicit request', () => {
+  assert.equal(explicitLanguageSwitch('english please'), 'en');
+  assert.equal(explicitLanguageSwitch('давайте на русском'), 'ru');
+  assert.equal(explicitLanguageSwitch('I need a studio tomorrow for 3 months'), null);
+});
+
+test('non_target leave requires goodbye', async () => {
+  const state = createDialogState();
+  state.activeScenario = 'non_target';
+  state.category = 'non_target';
+  state.extras.routedByCode = true;
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const blocked = await executeTool(state, 'leave_chat', { reason: 'done' }, runtime);
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.error, 'non_target_goodbye_required');
+  runtime.pendingAnswers = ['Спасибо за обращение, хорошего дня!'];
+  const leave = await executeTool(state, 'leave_chat', { reason: 'done' }, runtime);
+  assert.equal(leave.left, true);
+});

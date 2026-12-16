@@ -17,6 +17,9 @@
 /vibecode-openlines-bot/node_modules
 /vibecode-openlines-bot/data/state/*
 !/vibecode-openlines-bot/data/state/.gitkeep
+/greenapi-bitrix24/node_modules
+/greenapi-bitrix24/dist
+/greenapi-bitrix24/.env
 /public/build
 /colife/public/build
 /colife/storage/*.key

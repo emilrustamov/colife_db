@@ -1,0 +1,19 @@
+{
+  "uid": "ae1001",
+  "title": "Studio, Test Tower, JVC",
+  "sku": "AE-1001",
+  "url": "https://colife.ae/catalog/tproduct/ae1001",
+  "price": "6599",
+  "mark": "NEW",
+  "characteristics": [
+    { "title": "Unit number", "value": "AE-1001" },
+    { "title": "Area", "value": "JVC" },
+    { "title": "Type", "value": "Studio" },
+    { "title": "Available from", "value": "Immediately" }
+  ],
+  "editions": [
+    { "Contract period": "1 month", "price": "6599", "sku": "AE-1001" },
+    { "Contract period": "6 months", "price": "6199", "sku": "AE-1001" },
+    { "Contract period": "12 months", "price": "5499", "sku": "AE-1001" }
+  ]
+}

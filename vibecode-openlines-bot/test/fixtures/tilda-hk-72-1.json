@@ -1,0 +1,19 @@
+{
+  "uid": "721001",
+  "title": "Single Room, Graceful Court, HKU",
+  "sku": "72.1",
+  "url": "https://colife.hk/catalog/tproduct/721001",
+  "price": "9520",
+  "mark": "November",
+  "characteristics": [
+    { "title": "Unit number", "value": "72.1" },
+    { "title": "Area", "value": "HKU" },
+    { "title": "Type", "value": "Single room" },
+    { "title": "Available from", "value": "1 November" }
+  ],
+  "editions": [
+    { "Period": "1-2 months", "price": "9520", "sku": "72.1" },
+    { "Period": "3-5 months", "price": "10320", "sku": "72.1" },
+    { "Period": "6-12 months", "price": "8720", "sku": "72.1" }
+  ]
+}

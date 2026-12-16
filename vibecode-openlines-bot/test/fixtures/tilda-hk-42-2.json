@@ -1,0 +1,19 @@
+{
+  "uid": "422001",
+  "title": "Ensuite Room, East South Building, Causeway Bay",
+  "sku": "42.2",
+  "url": "https://colife.hk/catalog/tproduct/422001",
+  "price": "15400",
+  "mark": "From 7 January",
+  "characteristics": [
+    { "title": "Unit number", "value": "42.2" },
+    { "title": "Area", "value": "Causeway Bay" },
+    { "title": "Type", "value": "Ensuite room" },
+    { "title": "Available from", "value": "15 February" }
+  ],
+  "editions": [
+    { "Period": "1-2 months", "price": "15400", "sku": "42.2" },
+    { "Period": "3-5 months", "price": "16400", "sku": "42.2" },
+    { "Period": "6-12 months", "price": "14400", "sku": "42.2" }
+  ]
+}

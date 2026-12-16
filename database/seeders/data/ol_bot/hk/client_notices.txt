@@ -1,0 +1,131 @@
+# client_notices
+Клиентские фразы ранних путей и empty-reply safety (код выбирает секцию, текст правится здесь).
+Плейсхолдеры: {catalogUrl} {unit} {availableFrom} {maxMoveInSuffix} {period} {price} {currencySuffix} {postponedFromDate}
+
+## greeting
+### ru
+Здравствуйте! Спасибо, что обратились в Colife Hong Kong! 😊 Когда вы планируете заехать?
+### en
+Hello! Thanks for reaching out to Colife Hong Kong! 😊 When would you like to check in?
+
+## handoff
+### ru
+Подключаю специалиста Colife.
+### en
+Connecting a Colife specialist.
+
+## tenant
+### ru
+Понял, это вопрос по текущей аренде. Подключаю специалиста Colife.
+### en
+Got it — this is about your current stay. Connecting a Colife specialist.
+
+## short_term
+### ru
+Минимальный срок аренды в Colife Hong Kong — 30 дней. Готовы рассмотреть проживание от 30 дней?
+### en
+The minimum stay at Colife Hong Kong is 30 days. Are you open to staying 30 days or longer?
+
+## ask_residents
+### ru
+Сколько человек будет проживать?
+### en
+How many people will stay?
+
+## btn_operator
+### ru
+Оператор
+### en
+Call an operator
+
+## fallback
+### ru
+Сейчас не могу ответить. Подключаю специалиста.
+### en
+I could not answer right now. Connecting you to a specialist.
+
+## goodbye
+### ru
+Спасибо за обращение, хорошего дня!
+### en
+Thank you for reaching out — have a great day!
+
+## postponed
+### ru
+Бронирование становится доступно только за 2–3 недели до даты заезда. Актуальные варианты в любое время можно посмотреть в нашем каталоге: {catalogUrl}
+Можете ли заехать раньше {postponedFromDate}?
+### en
+Booking becomes available only 2–3 weeks before your move-in date. In the meantime, you can always browse the latest available options in our catalogue: {catalogUrl}
+Can you move in before {postponedFromDate}?
+
+## attachment
+### ru
+Пожалуйста, кратко опишите, что на вложении или какой у вас вопрос по аренде.
+### en
+Please briefly describe what is in the attachment or what rental question you have.
+
+## ask_move_period
+### ru
+Когда хотите заехать?
+### en
+When would you like to check in?
+
+## ask_budget
+### ru
+Какой у вас бюджет в месяц?
+### en
+What is your monthly budget?
+
+## ask_period
+### ru
+На какой срок планируете аренду?
+### en
+How long are you planning to stay?
+
+## ask_move_in
+### ru
+Когда хотите заехать?
+### en
+When would you like to check in?
+
+## ask_adjust
+### ru
+Уточните, пожалуйста, бюджет или срок аренды — и я подберу варианты.
+### en
+Please adjust budget or stay length — and I will find options.
+
+## ask_continue
+### ru
+Продолжим подбор: когда хотите заехать?
+### en
+Let’s continue: when would you like to check in?
+
+## unit_fit
+### ru
+Объект {unit} не подходит под вашу дату заезда (доступен с {availableFrom}{maxMoveInSuffix}). Можете сдвинуть заезд или подобрать другой вариант?
+### en
+Unit {unit} does not fit your move-in date (available from {availableFrom}{maxMoveInSuffix}). Can you move earlier/later in the window, or should I find other options?
+
+## unit_period
+### ru
+Для {unit} срок {period} мес. не доступен в прайсе. Могу предложить другие периоды или другой объект.
+### en
+Unit {unit} does not offer a {period}-month stay in its price ladder. I can offer other periods or another unit.
+
+## unit_quote
+### ru
+{unit}: доступен с {availableFrom}, за {period} мес. — {price}{currencySuffix}. Хотите забронировать или посмотреть другие варианты?
+### en
+{unit}: available from {availableFrom}, {period} months — {price}{currencySuffix}. Book this or see other options?
+
+## unit_next
+### ru
+По объекту {unit}: могу уточнить цену по сроку или подобрать альтернативы. Что предпочитаете?
+### en
+For unit {unit}: I can confirm the price for your stay or find alternatives. What do you prefer?
+
+## unit_ask_both
+### ru
+Когда хотите заехать?
+### en
+When would you like to check in?

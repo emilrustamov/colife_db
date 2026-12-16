@@ -3,6 +3,7 @@ import { canReplaceCategory } from './categories.js';
 import { loadApartments } from './catalog.js';
 import { getBotSettingJson } from './settings.js';
 import { apartmentTypeFromRooms, roomsFromCatalogType } from './types.js';
+import { localizeReplyTypeLabels } from './reply.js';
 import {
   classifyBudgetTarget,
   extractDaysToCheckin,
@@ -132,12 +133,23 @@ export function isSharingRoute(state) {
 }
 
 /**
+ * HK catalog room products (Single/Ensuite), not AE sharing bedspace.
+ *
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {boolean}
+ */
+export function isCatalogRoomType(state) {
+  return (state?.types || []).some((t) => Number(t) === 10 || Number(t) === 11);
+}
+
+/**
  * Sharing lead for catalog guards (route or explicit room).
  *
  * @param {import('./state.js').DialogState} state
  * @returns {boolean}
  */
 export function isSharingLead(state) {
+  if (isCatalogRoomType(state)) return false;
   return isSharingRoute(state) || state.apartmentType === 'room';
 }
 
@@ -172,7 +184,7 @@ export function resolveApartmentType(state) {
 }
 
 /**
- * Move-in on/after bot postponedFromDate (settings), else config default.
+ * Move-in strictly after bot postponedFromDate (settings), else config default.
  *
  * @param {string|null|undefined} ddMmYyyy
  * @param {string|null|undefined} [postponedFromDate]
@@ -183,7 +195,7 @@ export function isPostponedMoveIn(ddMmYyyy, postponedFromDate = null) {
   if (!move) return false;
   const from = parseIsoDate(postponedFromDate || olBotConfig.postponedFromDate);
   if (!from) return false;
-  return move.getTime() >= from.getTime();
+  return move.getTime() > from.getTime();
 }
 
 /**
@@ -192,8 +204,12 @@ export function isPostponedMoveIn(ddMmYyyy, postponedFromDate = null) {
  */
 export function looksLikeRoomRequest(text) {
   const t = String(text || '');
-  // Whole apartments ("1 bedroom", "2br") are not sharing — even if "room" appears nearby.
-  if (/\b(?:studio|[1-3]\s*-?\s*br|[1-3]\s*-?\s*bedrooms?|bedroom\s*apartment|квартир)/i.test(t)) {
+  // Catalog products (HK Single/Ensuite, whole apartments) are not sharing leads.
+  if (
+    /\b(?:ensuite(?:\s+room)?|single\s+room|private\s+room|studio|[1-3]\s*-?\s*br|[1-3]\s*-?\s*bedrooms?|bedroom\s*apartment|квартир)\b/i.test(
+      t,
+    )
+  ) {
     return false;
   }
   return /\b(room|bedspace|bed\s*space|partition|master[-\s]?room|shared\s*room|shared\s*accommodation|co-?living|комнат[аыу]|койк)/i.test(t);
@@ -208,11 +224,13 @@ export function looksLikeRoomRequest(text) {
 export function looksLikeShortTerm(text) {
   const t = String(text || '');
   return (
-    /\b(weekly|per\s*week|week\s*option|short[-\s]?term|посуточ|понедельн)\b/i.test(t)
-    || /\bна\s+неделю\b/i.test(t)
-    || /\bless\s+than\s+a\s+month\b|\bменьше\s+месяца\b|\bподмесяц/i.test(t)
-    || /\b(?:for|на|сроком)\s*([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?)\b/i.test(t)
-    || /\b([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?)\s*(?:rental|stay|аренд|прожив)/i.test(t)
+    /\b(weekly|per\s*week|week\s*option|short[-\s]?term)\b/i.test(t)
+    || /посуточ|понедельн|подмесяц/i.test(t)
+    || /(?:^|[^\p{L}\p{N}])на\s+неделю(?=[^\p{L}\p{N}]|$)/iu.test(t)
+    || /\bless\s+than\s+a\s+month\b/i.test(t)
+    || /(?:^|[^\p{L}\p{N}])меньше\s+месяца(?=[^\p{L}\p{N}]|$)/iu.test(t)
+    || /(?:^|[^\p{L}\p{N}])(?:for|на|сроком)\s*([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?)(?=[^\p{L}\p{N}]|$)/iu.test(t)
+    || /(?:^|[^\p{L}\p{N}])([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?)\s*(?:rental|stay|аренд|прожив)/iu.test(t)
   );
 }
 
@@ -350,7 +368,11 @@ export function hydrateStateFromText(state, text, opts = {}) {
   const allowedScenarios = Array.isArray(opts.allowedScenarios)
     ? opts.allowedScenarios
     : (Array.isArray(state.extras?.allowedScenarios) ? state.extras.allowedScenarios : null);
-  const route = (name) => activateScenario(state, name, allowedScenarios);
+  const route = (name) => {
+    const activated = activateScenario(state, name, allowedScenarios);
+    if (activated?.ok !== false && name) state.extras.routedByCode = true;
+    return activated;
+  };
   const args = extractSearchArgs(text, botId, portalId);
   if (args.price != null && args.price > 0) state.budget = args.price;
   if (args.period != null && args.period > 0) state.period = args.period;
@@ -380,9 +402,19 @@ export function hydrateStateFromText(state, text, opts = {}) {
     state.routingMoveInDate = formatDdMmYyyy(d);
     state.savedMoveInDate = state.routingMoveInDate;
   }
-  if (looksLikeRoomRequest(text)) {
-    state.apartmentType = 'room';
-    state.types = [];
+  const extractedUnit = extractUnitNumber(text);
+  if (extractedUnit && !state.unitNumber) state.unitNumber = extractedUnit;
+  const unitHint = extractedUnit || state.unitNumber || null;
+  const unitInFocus = Boolean(unitHint) || state.unitLookupStatus === 'found';
+
+  if (looksLikeRoomRequest(text) && !unitInFocus) {
+    const canShare = !state.activeScenario
+      || state.activeScenario === 'sharing'
+      || state.activeScenario === 'main';
+    if (canShare) {
+      state.apartmentType = 'room';
+      state.types = [];
+    }
   } else if (Array.isArray(args.types) && args.types.length) {
     state.apartmentType = apartmentTypeFromRooms(args.types[0]);
     // Whole apartment after sharing: leave the sharing route.
@@ -400,15 +432,32 @@ export function hydrateStateFromText(state, text, opts = {}) {
     state.period = 0.5;
   }
 
-  if (!state.activeScenario) {
-    if (looksLikeRoomRequest(text)) {
+  if (args.areaFlexible) state.extras.areaFlexible = true;
+
+  if (looksLikeHousingBreakage(text)) state.extras.housingBreakageHint = true;
+  if (looksLikeCurrentResident(text)) state.extras.tenantResidentHint = true;
+  const tenantNow = !unitInFocus && looksLikeTenantIssue(text, state);
+
+  if (tenantNow) {
+    route('non_target');
+    if (canReplaceCategory(state.category, 'non_target')) state.category = 'non_target';
+    state.extras.tenantIssue = true;
+  } else if (!state.activeScenario) {
+    if (looksLikeNonTarget(text) && !unitInFocus) {
+      route('non_target');
+      if (canReplaceCategory(state.category, 'non_target')) state.category = 'non_target';
+    } else if (
+      isPostponedMoveIn(state.routingMoveInDate, postponedFrom)
+      && state.unitLookupStatus !== 'found'
+    ) {
+      route('postponed');
+      if (canReplaceCategory(state.category, 'postponed')) state.category = 'postponed';
+    } else if (looksLikeRoomRequest(text) && !unitInFocus) {
       route('sharing');
-    } else if (looksLikeShortTerm(text)) {
+    } else if (looksLikeShortTerm(text) && !unitInFocus) {
       route('short_term');
     } else if (args.days_to_checkin != null && args.days_to_checkin <= 1) {
       route('urgent_move_in');
-    } else if (isPostponedMoveIn(state.routingMoveInDate, postponedFrom)) {
-      route('postponed');
     }
   }
 
@@ -450,6 +499,77 @@ export function hydrateStateFromText(state, text, opts = {}) {
 }
 
 /**
+ * Vacancies / partnerships / non-rental intents → non_target before LLM.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeNonTarget(text) {
+  const t = String(text || '');
+  return (
+    /\b(vacanc(?:y|ies)|hiring|job\s*opening|open\s*position|career|recruit)/i.test(t)
+    || /ваканси|трудоустр|рекрут|работа\s+у\s+вас|ищ[уе]\s+работ/i.test(t)
+    || /\b(cooperat|partners?hip|collaborat|franchise|b2b)\b/i.test(t)
+    || /сотрудничеств|партн[её]рств|совместн\w*\s+проект/i.test(t)
+  );
+}
+
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeCurrentResident(text) {
+  const t = String(text || '');
+  return (
+    /(?:уже\s+)?живу\s+(?:у\s+вас|в\s+вашей|в\s+colife)|я\s+ваш\s+жилец|я\s+уже\s+жилец|живу\s+в\s+вашей\s+квартир/i.test(t)
+    || /\b(already\s+(live|living)\s+(here|with\s+you|at\s+colife)|i\s+live\s+in\s+your|current\s+tenant)\b/i.test(t)
+  );
+}
+
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeHousingBreakage(text) {
+  const t = String(text || '');
+  return (
+    /поломк|протечк|сломал|теч[её]т|засор/i.test(t)
+    || /не\s+работает.{0,30}(кран|смесител|унитаз|двер|замк|кондицион|интернет|свет|розетк)/i.test(t)
+    || /у меня в квартире.{0,40}(поломк|протечк|теч|не работает|сломал)/i.test(t)
+    || /\b(maintenance|repair|broken|leak)\b.{0,40}\b(flat|apartment|room|unit)\b/i.test(t)
+    || /\b(flat|apartment|room|unit)\b.{0,40}\b(broken|leak|repair|maintenance)\b/i.test(t)
+  );
+}
+
+/**
+ * Current tenant / maintenance issues → non_target (not new rental qualify).
+ * Hints may accumulate across turns (breakage, then «живу у вас»).
+ *
+ * @param {string} text
+ * @param {import('./state.js').DialogState|null|undefined} [state]
+ * @returns {boolean}
+ */
+export function looksLikeTenantIssue(text, state = null) {
+  const t = String(text || '');
+  const residentHere = looksLikeCurrentResident(t) || Boolean(state?.extras?.tenantResidentHint);
+  const housingBreakage = looksLikeHousingBreakage(t) || Boolean(state?.extras?.housingBreakageHint);
+  const myFlatBreakage = /у меня в квартире.{0,40}(поломк|протечк|теч|не работает|сломал)/i.test(t);
+  return myFlatBreakage || (residentHere && housingBreakage);
+}
+
+/**
+ * Short greeting with no rental params — first reply can be a code template.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isBareGreeting(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length > 48) return false;
+  return /^(hi|hello|hey|привет|здравствуй(?:те)?|добр(?:ый|ое|ого)\s+(?:дн[яь]|вечер|утро)|good\s+(?:morning|afternoon|evening))(?:\s+there)?[\s!.🙂😊👋]*$/iu.test(t);
+}
+
+/**
  * @param {string} text
  * @returns {boolean}
  */
@@ -461,7 +581,7 @@ export function looksLikeRobotTemplate(text) {
     /заявк[аи].*актуальн/i.test(t) ||
     /подтвердите актуальность/i.test(t) ||
     /please confirm us if we should keep your request/i.test(t) ||
-    /Colife Dubai manager[\s\S]{0,200}(unit|request|заявк)/i.test(t)
+    /Colife\s+[\w-]+(?:\s+[\w-]+)?\s+manager[\s\S]{0,200}(unit|request|заявк)/i.test(t)
   );
 }
 
@@ -491,6 +611,12 @@ export function freeClientText(text) {
     .replace(/\|?\s*\[(?:Yes|No(?:,\s*thanks)?|Да|Нет)\]\s*/gi, ' ')
     .replace(/Hello,[\s\S]*?continue processing it\.?/gi, ' ')
     .replace(/Здравствуйте![\s\S]*?статус\.?/gi, ' ')
+    .replace(
+      /(?:Hello,\s*)?(?:I am\s+)?Colife\s+[\w-]+(?:\s+[\w-]+)?\s+manager[\s\S]{0,500}?(?:keep your request|request|заявк)[\s\S]{0,80}?(?:\bunit\b\s*)?[\d./-]+[a-zA-Z]?\s*\.?/gi,
+      ' ',
+    )
+    .replace(/please confirm us if we should keep your request[^.!?\n]*[.!?]?/gi, ' ')
+    .replace(/we have received your apartment request[^.!?\n]*[.!?]?/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -506,7 +632,16 @@ export function isRobotOnlyMessage(text) {
   const rest = freeClientText(text);
   if (!rest) return true;
   if (/^(yes|no|no[, ]?thanks|да|нет)$/i.test(rest)) return false;
-  if (extractUnitNumber(rest) && rest.length < 40) return true;
+  const unit = extractUnitNumber(rest);
+  if (unit) {
+    const withoutUnit = rest
+      .replace(new RegExp(String(unit).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), ' ')
+      .replace(/\b(?:unit|юнит)\s*[#:]?\s*/gi, ' ')
+      .replace(/hello,?\s*i am\.?/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!withoutUnit || withoutUnit.length < 8) return true;
+  }
   return rest.length < 8;
 }
 
@@ -599,19 +734,24 @@ export function clampToOneQuestion(text) {
 
   const marks = [...t.matchAll(/[?？]/g)];
   if (marks.length >= 2) {
-    t = t.slice(0, marks[0].index + 1).trim();
+    const cut = t.slice(0, marks[0].index + 1).trim();
+    const rest = t.slice(marks[0].index + 1);
+    const orphanLink = rest.match(/https?:\/\/\S+/i);
+    t = orphanLink && !/https?:\/\//i.test(cut) ? `${cut} ${orphanLink[0]}`.trim() : cut;
   }
   return t;
 }
 
 /**
- * Format outbound text; drop reasoning leaks. No soft substitutes.
+ * Format outbound text; drop reasoning leaks. Localize catalog type prefixes for RU.
  *
  * @param {string} text
+ * @param {string|null|undefined} [lang]
  * @returns {string}
  */
-export function prepareClientAnswer(text) {
-  const out = sanitizeClientText(text);
+export function prepareClientAnswer(text, lang = null) {
+  let out = sanitizeClientText(text);
   if (!out || looksLikeReasoningLeak(out)) return '';
+  out = localizeReplyTypeLabels(out, lang);
   return clampToOneQuestion(out);
 }

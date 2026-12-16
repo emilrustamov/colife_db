@@ -85,6 +85,7 @@ export async function handoffToOperator(apiKey, botId, chatId) {
  * @param {object} payload
  */
 export async function chatCompletions(apiKey, payload) {
+  const timeoutMs = Math.max(60_000, Number(process.env.AI_HTTP_TIMEOUT_MS || 540_000));
   const res = await fetch(`${BASE}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -92,10 +93,22 @@ export async function chatCompletions(apiKey, payload) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  const body = await res.json().catch(() => ({}));
+  const raw = await res.text();
+  let body = {};
+  try {
+    body = raw ? JSON.parse(raw) : {};
+  } catch {
+    body = {};
+  }
   if (!res.ok || body.error) {
-    const err = new Error(body?.error?.message || `AI HTTP ${res.status}`);
+    const msg = String(body?.error?.message || '').trim();
+    const safe =
+      msg && !/^\s*</.test(msg) && !/gateway timeout|nginx/i.test(msg)
+        ? msg
+        : `AI HTTP ${res.status}`;
+    const err = new Error(safe);
     err.status = res.status;
     err.body = body;
     throw err;

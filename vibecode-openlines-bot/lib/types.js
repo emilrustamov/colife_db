@@ -8,6 +8,8 @@ export const ROOM_TYPES = [
   { rooms: 1, catalog: '1br Apartment', crm: '1_bedroom' },
   { rooms: 2, catalog: '2br Apartment', crm: '2_bedroom' },
   { rooms: 3, catalog: '3br Apartment', crm: '3_bedroom' },
+  { rooms: 10, catalog: 'Single room', crm: 'single_room' },
+  { rooms: 11, catalog: 'Ensuite room', crm: 'ensuite_room' },
 ];
 
 /**
@@ -36,6 +38,8 @@ export function apartmentTypeFromRooms(rooms) {
  */
 export function roomsFromCatalogType(type) {
   const t = String(type || '').toLowerCase();
+  if (/\bensuite\b/.test(t)) return 11;
+  if (/\bsingle\s*room\b/.test(t)) return 10;
   if (/\bstudio\b|студи/.test(t)) return 0;
   if (/\b3\s*br\b|\b3\b.*bed|\b3\s*bedroom/.test(t)) return 3;
   if (/\b2\s*br\b|\b2\b.*bed|\b2\s*bedroom/.test(t)) return 2;

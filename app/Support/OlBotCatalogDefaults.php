@@ -23,6 +23,8 @@ final class OlBotCatalogDefaults
     public const SKILLS = [
         'robot_message',
         'operator_summary',
+        'client_notices',
+        'runtime_gates',
     ];
 
     /**

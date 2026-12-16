@@ -1,0 +1,469 @@
+import { wantsOperator } from './reply.js';
+import { apartmentTypeFromRooms } from './types.js';
+
+const PLURAL_OPTIONS_RE =
+  /\b(several|a few|some|multiple|a couple of)\s+(options?|variants?|apartments?|rooms?|units?)\b/i;
+const PLURAL_OPTIONS_RU_RE =
+  /(^|[^\p{L}\p{N}])(несколько|пара|ряд)\s+(вариант\w*|опци\w*|квартир\w*|комнат\w*)/iu;
+
+const WAIT_PHRASE_RE =
+  /one moment|please wait|подождите|секунд[уы](?:\s+пожалуйста)?|минутк[ау]|одну\s+минуту|момент|hang on|one sec|сейчас (посмотрю|найду|проверю)|i('?ll| will) look|checking.{0,40}(moment|you)|wait a (moment|sec)/i;
+
+const FALSE_FIT_RE =
+  /(?:да[, ]+)?(?:вы\s+)?можете заехать|you can (?:check[\s-]?in|move-?in)|подходит(?:\s+ли)?(?:\s+вам)?(?:\s+эт\w*)?(?:\s+дата|\s+заезд)?|fits your (?:date|move)|available for your (?:requested )?date|да,\s*вы можете/i;
+
+const FALSE_FIT_NEG_RE =
+  /не\s+подходит|не\s+доступ|not (?:available|fit)|cannot check in|won'?t fit|outside the|beyond the|только с|only (?:from|after)/i;
+
+const FALSE_PERIOD_CLAIM_RE =
+  /(?:срок|period|stay).{0,24}подходит|подходит.{0,24}(?:срок|месяц|period)|fits.{0,24}(?:\d+\s*)?months?|(?:can|може[тм]).{0,36}(?:\d+\s*)?(?:months?|мес)|available for (?:your )?(?:\d+\s*)?months?|этот срок (?:вам )?подходит|срок аренды подходит/i;
+
+const AREA_ASK_RE =
+  /(?:what|which)\s+(?:area|district|neighbourhood|neighborhood)|preferred area|какой\s+район|в каком районе|какой район (?:вас )?интересу|where (?:do you|would you).{0,20}(?:live|stay|prefer)|which district/i;
+
+const GOODBYE_RE =
+  /хорошего дня|всего доброго|до свидания|спасибо за обращение|have a (great|nice|good) day|thank you for (reaching|contacting|your interest)|goodbye|all the best|приятного дня/i;
+
+const REASK_PATTERNS = [
+  {
+    field: 'period',
+    has: (s) => Number(s.period) > 0,
+    re: /how long|how many months|на какой срок|на сколько\s+(?:месяц|мес)|срок аренд|how long (are you|do you).*(stay|rent)|duration of (your )?stay/i,
+  },
+  {
+    field: 'budget',
+    has: (s) => Number(s.budget) > 0,
+    re: /what('?s| is) your (monthly )?budget|какой.*бюджет|бюджет в месяц|how much.*(budget|pay|spend)/i,
+  },
+  {
+    field: 'move_in',
+    has: (s) => Boolean(s.routingMoveInDate || s.savedMoveInDate || s.extras?.days_to_checkin != null),
+    re: /when (would you|do you|are you).*(check in|move in)|когда.*(заезд|заехать|переезд)|move-?in date|дата заезда/i,
+  },
+];
+
+/** Apartment type downgrade order for out_of_budget (rooms codes). */
+export const OOB_TYPE_LADDER = [3, 2, 1, 0];
+
+/**
+ * Next lower apartment type for out_of_budget ladder (3→2→1→studio).
+ *
+ * @param {number[]|null|undefined} types
+ * @returns {number|null}
+ */
+export function nextOobTypeDown(types) {
+  const cur = Array.isArray(types) && types.length ? Number(types[0]) : null;
+  if (!Number.isFinite(cur)) return 1;
+  if (cur === 10 || cur === 11) return null;
+  const idx = OOB_TYPE_LADDER.indexOf(cur);
+  if (idx === -1) {
+    if (cur > 3) return 3;
+    return 0;
+  }
+  if (idx >= OOB_TYPE_LADDER.length - 1) return null;
+  return OOB_TYPE_LADDER[idx + 1];
+}
+
+/**
+ * @param {import('./state.js').DialogState} state
+ * @returns {boolean}
+ */
+export function oobApartmentLadderExhausted(state) {
+  const types = state.types || [];
+  if (!types.length) return Boolean(state.extras?.oobStudioOffered);
+  const t = Number(types[0]);
+  return t === 0 || Boolean(state.extras?.oobStudioOffered);
+}
+
+/**
+ * Block early leave while out_of_budget ladder is incomplete.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
+ */
+export function oobLeaveGate(state) {
+  const oob = state.activeScenario === 'out_of_budget' || state.category === 'out_of_budget';
+  if (!oob) return null;
+  const lines = Array.isArray(state.transcript) ? state.transcript : [];
+  let lastUser = '';
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (String(lines[i]).startsWith('User: ')) {
+      lastUser = String(lines[i]).slice(6);
+      break;
+    }
+  }
+  if (wantsOperator(lastUser)) return null;
+  if (!state.extras?.oobMinQuoted) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'oob_min_required',
+      agentInstruction:
+        'Out of budget: call get_min_price, tell the client the catalog minimum and how much to raise the budget, then continue the ladder. Do not leave_chat yet.',
+    };
+  }
+  if (!oobApartmentLadderExhausted(state)) {
+    const next = nextOobTypeDown(state.types);
+    const label = next == null ? 'studio' : apartmentTypeFromRooms(next) || String(next);
+    return {
+      ok: false,
+      blocked: true,
+      error: 'oob_ladder',
+      agentInstruction:
+        `Out of budget ladder incomplete. Offer the next lower type (${label}) after budget/date flex refusals, then search_apartments. Do not leave_chat or say you are transferring until studio (or room) step is done or the client asks for a human.`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Sharing may leave only after residents known, client asked for a human,
+ * or scripted sharing-specialist handoff reason.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @param {string|null|undefined} [leaveReason]
+ * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
+ */
+export function sharingLeaveGate(state, leaveReason = null) {
+  const sharing = state.activeScenario === 'sharing' || state.category === 'sharing';
+  if (!sharing) return null;
+  const lines = Array.isArray(state.transcript) ? state.transcript : [];
+  let lastUser = '';
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (String(lines[i]).startsWith('User: ')) {
+      lastUser = String(lines[i]).slice(6);
+      break;
+    }
+  }
+  if (wantsOperator(lastUser)) return null;
+  if (state.residents) return null;
+  const reason = String(leaveReason || '');
+  if (/передаю специалисту по sharing|sharing\s+specialist|specialist\s+for\s+sharing/i.test(reason)) {
+    return null;
+  }
+  return {
+    ok: false,
+    blocked: true,
+    error: 'sharing_residents_required',
+    agentInstruction:
+      'Sharing: ask how many people will stay (residents) before leave_chat. Do not say “one moment” or hand off without that answer. Scripted leave reason may be «передаю специалисту по sharing».',
+  };
+}
+
+/**
+ * Block leave/show when catalog unit does not fit move-in window.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
+ */
+export function unitFitLeaveGate(state) {
+  if (state.unitLookupStatus !== 'found' || !state.unitNumber) return null;
+  const quote = state.extras?.unitQuote;
+  const hasMoveIn = Boolean(state.routingMoveInDate || state.savedMoveInDate);
+  if (!quote) {
+    if (!hasMoveIn) return null;
+    return {
+      ok: false,
+      blocked: true,
+      error: 'unit_fit_unknown',
+      agentInstruction:
+        `Unit ${state.unitNumber} is in focus but unitQuote is missing. Call get_apartment / rebuild quote, tell fit vs move-in, then continue. Do not leave_chat for a viewing yet.`,
+    };
+  }
+  if (quote.fitsMoveIn !== false) return null;
+  const lines = Array.isArray(state.transcript) ? state.transcript : [];
+  let lastUser = '';
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (String(lines[i]).startsWith('User: ')) {
+      lastUser = String(lines[i]).slice(6);
+      break;
+    }
+  }
+  if (wantsOperator(lastUser)) return null;
+  if (
+    /\b(other|another)\s+(unit|option|apartment|room|variant)|друг(ой|ие|ую)\s+вариант|альтернатив|другие вариант|else\s+(please|options?)/i
+      .test(lastUser)
+  ) {
+    return null;
+  }
+  return {
+    ok: false,
+    blocked: true,
+    error: 'unit_fit_block',
+    agentInstruction:
+      `Unit ${state.unitNumber} does not fit the client move-in (availableFrom ${quote.availableFrom || '?'}`
+      + `${quote.maxMoveIn ? `, max ${quote.maxMoveIn}` : ''}). Tell them it does not fit; offer to change the date inside the window or search other units. Do not leave_chat for a viewing yet.`,
+  };
+}
+
+/**
+ * False “fits move-in” claim in a sentence that is not negated in that same sentence.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasFalseFitClaim(text) {
+  const parts = String(text || '').split(/(?<=[.!?…])(?:\s+|$)/).filter(Boolean);
+  const chunks = parts.length ? parts : [String(text || '')];
+  return chunks.some((s) => FALSE_FIT_RE.test(s) && !FALSE_FIT_NEG_RE.test(s));
+}
+
+/**
+ * False “stay/period fits” claim when periodSupported=false.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasFalsePeriodClaim(text) {
+  const parts = String(text || '').split(/(?<=[.!?…])(?:\s+|$)/).filter(Boolean);
+  const chunks = parts.length ? parts : [String(text || '')];
+  return chunks.some((s) => FALSE_PERIOD_CLAIM_RE.test(s) && !FALSE_FIT_NEG_RE.test(s));
+}
+
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeGoodbye(text) {
+  return GOODBYE_RE.test(String(text || ''));
+}
+
+/**
+ * Non-target leave requires a goodbye already sent this turn or just before.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @param {{ pendingAnswers?: string[] }|null|undefined} runtime
+ * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
+ */
+export function nonTargetGoodbyeGate(state, runtime = null) {
+  const nt = state.activeScenario === 'non_target' || state.category === 'non_target';
+  if (!nt) return null;
+  const pending = (runtime?.pendingAnswers || []).join('\n');
+  if (looksLikeGoodbye(pending)) return null;
+  const lines = Array.isArray(state.transcript) ? state.transcript : [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = String(lines[i] || '');
+    if (line.startsWith('Bot: ') && looksLikeGoodbye(line.slice(5))) return null;
+    if (line.startsWith('User: ')) break;
+  }
+  const lang = state.language === 'ru' ? 'Russian' : 'English';
+  return {
+    ok: false,
+    blocked: true,
+    error: 'non_target_goodbye_required',
+    agentInstruction:
+      `non_target: call make_answer with a polite goodbye in ${lang} first (e.g. «Спасибо за обращение, хорошего дня!» / «Thank you for reaching out — have a great day!»), then leave_chat.`,
+  };
+}
+
+/**
+ * Explicit client request to switch reply language.
+ *
+ * @param {string} text
+ * @returns {'en'|'ru'|null}
+ */
+export function explicitLanguageSwitch(text) {
+  const t = String(text || '');
+  if (/(?:english\s+please|in\s+english|speak\s+english|switch to english|на английск)/i.test(t)) {
+    return 'en';
+  }
+  if (/(?:на\s+русском|по[- ]?русски|russian\s+please|speak\s+russian|switch to russian)/i.test(t)) {
+    return 'ru';
+  }
+  return null;
+}
+
+/**
+ * Client-facing reply that only asks to wait, with no options/action.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isWaitOnlyReply(text) {
+  const t = String(text || '').trim();
+  if (!t || /https?:\/\//i.test(t) || t.length >= 120) return false;
+  if (!WAIT_PHRASE_RE.test(t)) return false;
+  const stripped = t.replace(WAIT_PHRASE_RE, '').replace(/[.!,…?\s]+/g, '').trim();
+  return stripped.length < 8;
+}
+
+/**
+ * @param {import('./state.js').DialogState} state
+ * @param {string} text
+ * @returns {string|null}
+ */
+export function detectKnownFieldReask(state, text) {
+  const t = String(text || '');
+  if (!t.includes('?') && !/[?？]/.test(t)) return null;
+  for (const row of REASK_PATTERNS) {
+    if (row.has(state) && row.re.test(t)) return row.field;
+  }
+  return null;
+}
+
+/**
+ * Reply language mismatches locked dialog language.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isLanguageMismatch(state, text) {
+  const lang = state.language || 'en';
+  const t = String(text || '');
+  const cyr = (t.match(/[А-Яа-яЁё]/g) || []).length;
+  const lat = (t.match(/[A-Za-z]/g) || []).length;
+  if (lang === 'ru') return cyr < 3 && lat >= 6;
+  if (lang === 'en') return lat < 3 && cyr >= 5;
+  return false;
+}
+
+/**
+ * Harden client-facing make_answer.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @param {string} text
+ * @param {{ searchedThisTurn?: boolean, lastSearchCount?: number }|null|undefined} runtime
+ * @returns {{ ok: true, text: string }|{ ok: false, blocked: true, error: string, agentInstruction: string }}
+ */
+export function guardMakeAnswer(state, text, runtime = null) {
+  let t = String(text || '').trim();
+  if (!t) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'empty_answer',
+      agentInstruction: 'make_answer text is empty. Send a concrete client reply.',
+    };
+  }
+
+  if (isWaitOnlyReply(t)) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'wait_without_action',
+      agentInstruction:
+        'Do not tell the client to wait. Call search_apartments / get_apartment / the next script step and send a concrete reply with options or the next question.',
+    };
+  }
+
+  if (isLanguageMismatch(state, t)) {
+    const need = state.language === 'ru' ? 'Russian' : 'English';
+    return {
+      ok: false,
+      blocked: true,
+      error: 'language_mismatch',
+      agentInstruction: `Rewrite the entire client reply in ${need} only (Dialog state language=${state.language}). Keep links and unit codes as-is.`,
+    };
+  }
+
+  if (state.extras?.tenantIssue || state.extras?.housingBreakageHint) {
+    if (
+      /(?:заезд|заехать|дата заезда|move-?in|check-?in|бюджет|budget|на какой срок|how long|how many months|продолжим подбор|подбер)/i.test(t)
+    ) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'tenant_no_qualify',
+        agentInstruction:
+          'This is a current tenant / maintenance case (non_target). Do not ask for move-in, budget, or stay length. Acknowledge the issue and leave_chat / connect a specialist.',
+      };
+    }
+  }
+
+  const quote = state.extras?.unitQuote;
+  if (quote?.fitsMoveIn === false && hasFalseFitClaim(t)) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'unit_fit_false_claim',
+      agentInstruction:
+        `Do not say the unit fits. fitsMoveIn=false (availableFrom ${quote.availableFrom || '?'}`
+        + `${quote.maxMoveIn ? `, maxMoveIn ${quote.maxMoveIn}` : ''}). State that the date does not fit and offer another date in the window or other units.`,
+    };
+  }
+
+  if (quote?.periodSupported === false && (hasFalsePeriodClaim(t) || hasFalseFitClaim(t))) {
+    const bands = Array.isArray(quote.priceVariants)
+      ? quote.priceVariants.map((v) => v.period).filter(Boolean).join(', ')
+      : '';
+    return {
+      ok: false,
+      blocked: true,
+      error: 'unit_period_false_claim',
+      agentInstruction:
+        `Do not say the stay fits. periodSupported=false for ${quote.periodMonths || state.period} months.`
+        + ` Offer only listed bands${bands ? `: ${bands}` : ''} or another unit.`,
+    };
+  }
+
+  if (AREA_ASK_RE.test(t) && (/[?？]/.test(t) || /уточните|подскажите|please tell|could you/i.test(t))) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'area_ask_forbidden',
+      agentInstruction:
+        'Do not ask for area/district — it is optional. Search with budget+period (and known filters). Area only if the client names it.',
+    };
+  }
+
+  const oob = state.activeScenario === 'out_of_budget' || state.category === 'out_of_budget';
+  if (oob && state.extras?.oobMinQuoted && !state.extras?.oobGapTold) {
+    const min = Number(state.extras?.lastMinPrice);
+    const budget = Number(state.budget);
+    if (Number.isFinite(min) && Number.isFinite(budget) && budget > 0 && min > budget) {
+      const gap = Math.round(min - budget);
+      const mentions = t.includes(String(gap)) || t.includes(String(min));
+      if (!mentions) {
+        return {
+          ok: false,
+          blocked: true,
+          error: 'oob_gap_required',
+          agentInstruction:
+            `Out of budget: tell the catalog minimum ${min} and that the client needs +${gap} on the budget (or flex date/type). Include the numbers in make_answer.`,
+        };
+      }
+      state.extras.oobGapTold = true;
+    }
+  }
+
+  const reask = detectKnownFieldReask(state, t);
+  if (reask) {
+    const shortTermPeriodAsk = reask === 'period' && state.activeScenario === 'short_term';
+    if (!shortTermPeriodAsk) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'reask_known_field',
+        agentInstruction:
+          `Do not ask for ${reask} — it is already set in Dialog state. Proceed with search/quote or ask only a missing field.`,
+      };
+    }
+  }
+
+  const n = Number(runtime?.lastSearchCount);
+  const recentLinks = (state.shownLinks || []).slice(-5);
+  const searchJustRan = Boolean(runtime?.searchedThisTurn) || (Number.isFinite(n) && n > 0);
+
+  if (searchJustRan && recentLinks.length) {
+    const hasLink = /https?:\/\//i.test(t) || recentLinks.some((link) => t.includes(link));
+    if (!hasLink) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'links_required',
+        agentInstruction:
+          `Include option link(s) in make_answer. N=${Number.isFinite(n) ? n : recentLinks.length}. Links: ${recentLinks.join(' ')}`,
+      };
+    }
+  }
+
+  const count = Number.isFinite(n) ? n : (recentLinks.length === 1 && searchJustRan ? 1 : null);
+  if (count === 1 && (PLURAL_OPTIONS_RE.test(t) || PLURAL_OPTIONS_RU_RE.test(t))) {
+    t = t
+      .replace(PLURAL_OPTIONS_RE, 'an option')
+      .replace(PLURAL_OPTIONS_RU_RE, '$1один вариант');
+  }
+
+  return { ok: true, text: t };
+}

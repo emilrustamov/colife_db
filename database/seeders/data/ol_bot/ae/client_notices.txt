@@ -1,0 +1,111 @@
+# client_notices
+Клиентские фразы ранних путей и empty-reply safety (код выбирает секцию, текст правится здесь).
+Плейсхолдеры: {catalogUrl} {unit} {availableFrom} {maxMoveIn} {period} {price} {currency} {postponedFromDate}
+
+## greeting
+### ru
+Здравствуйте! Это менеджер Colife Dubai. Как я могу помочь с подбором жилья в Дубае?
+### en
+Hello! This is Colife Dubai. How can I help you find a home in Dubai?
+
+## handoff
+### ru
+Подключаю специалиста Colife.
+### en
+Connecting a Colife specialist.
+
+## tenant
+### ru
+Понял, это вопрос по текущей аренде. Tenants Support: support@colife.ae, WhatsApp wa.me/971562434698. Подключаю специалиста.
+### en
+Got it — this is about your current stay. Tenants Support: support@colife.ae, WhatsApp wa.me/971562434698. Connecting a specialist.
+
+## fallback
+### ru
+Сейчас не могу ответить. Подключаю специалиста.
+### en
+I could not answer right now. Connecting you to a specialist.
+
+## goodbye
+### ru
+Спасибо за обращение, хорошего дня!
+### en
+Thank you for reaching out — have a great day!
+
+## postponed
+### ru
+Бронирование становится доступно только за 2–3 недели до даты заезда. Актуальные варианты можно посмотреть в каталоге: {catalogUrl}
+### en
+Booking becomes available only 2–3 weeks before your move-in date. You can browse options in our catalogue: {catalogUrl}
+
+## attachment
+### ru
+Пожалуйста, кратко опишите, что на вложении или какой у вас вопрос по аренде.
+### en
+Please briefly describe what is in the attachment or what rental question you have.
+
+## ask_move_period
+### ru
+Когда планируете заезд и на какой срок аренды?
+### en
+When would you like to check in, and how long are you planning to stay?
+
+## ask_budget
+### ru
+Какой у вас бюджет в месяц?
+### en
+What is your monthly budget?
+
+## ask_period
+### ru
+На какой срок планируете аренду?
+### en
+How long are you planning to stay?
+
+## ask_move_in
+### ru
+Когда хотите заехать?
+### en
+When would you like to check in?
+
+## ask_adjust
+### ru
+Уточните, пожалуйста, бюджет или срок аренды — и я подберу варианты.
+### en
+Please adjust budget or stay length — and I will find options.
+
+## ask_continue
+### ru
+Продолжим подбор: уточните бюджет, срок или дату заезда — и я предложу следующий шаг.
+### en
+Let’s continue: please confirm budget, stay length, or move-in date — and I will take the next step.
+
+## unit_fit
+### ru
+Объект {unit} не подходит под вашу дату заезда (доступен с {availableFrom}{maxMoveInSuffix}). Можете сдвинуть заезд или подобрать другой вариант?
+### en
+Unit {unit} does not fit your move-in date (available from {availableFrom}{maxMoveInSuffix}). Can you move earlier/later in the window, or should I find other options?
+
+## unit_period
+### ru
+Для {unit} срок {period} мес. не доступен в прайсе. Могу предложить другие периоды или другой объект.
+### en
+Unit {unit} does not offer a {period}-month stay in its price ladder. I can offer other periods or another unit.
+
+## unit_quote
+### ru
+{unit}: доступен с {availableFrom}, за {period} мес. — {price}{currencySuffix}. Хотите забронировать или посмотреть другие варианты?
+### en
+{unit}: available from {availableFrom}, {period} months — {price}{currencySuffix}. Book this or see other options?
+
+## unit_next
+### ru
+По объекту {unit}: могу уточнить цену по сроку или подобрать альтернативы. Что предпочитаете?
+### en
+For unit {unit}: I can confirm the price for your stay or find alternatives. What do you prefer?
+
+## unit_ask_both
+### ru
+Подскажите, пожалуйста, на какой срок планируете аренду и когда хотите заехать?
+### en
+Could you tell me how long you plan to stay and when you would like to check in?

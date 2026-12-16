@@ -8,7 +8,10 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "smoke": "node scripts/sandbox-smoke.mjs",
+    "smoke:hk": "SMOKE_BOT=hk node scripts/sandbox-smoke.mjs",
+    "smoke:ae": "SMOKE_BOT=ae node scripts/sandbox-smoke.mjs"
   },
   "dependencies": {
     "express": "^5.1.0",

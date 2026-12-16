@@ -121,6 +121,7 @@ Route::middleware([RedirectLocalhost::class])->group(function () {
             Route::get('/templates', [OlBotTemplateController::class, 'index'])->name('templates');
             Route::get('/templates/main', [OlBotTemplateController::class, 'main'])->name('templates.main');
             Route::get('/templates/memory', [OlBotTemplateController::class, 'memory'])->name('templates.memory');
+            Route::get('/templates/gates', [OlBotTemplateController::class, 'gates'])->name('templates.gates');
             Route::get('/templates/scenarios', [OlBotTemplateController::class, 'scenarios'])->name('templates.scenarios');
             Route::get('/templates/scenarios/{name}', [OlBotTemplateController::class, 'scenario'])->name('templates.scenario');
             Route::get('/templates/skills', [OlBotTemplateController::class, 'skills'])->name('templates.skills');

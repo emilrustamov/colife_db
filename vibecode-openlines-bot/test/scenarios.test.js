@@ -6,13 +6,19 @@ import {
   clampToOneQuestion,
   enrichStateForLeave,
   hydrateStateFromText,
+  isBareGreeting,
   isPostponedMoveIn,
   languageSourceText,
+  looksLikeNonTarget,
+  looksLikeRobotTemplate,
   looksLikeRoomRequest,
+  looksLikeShortTerm,
+  looksLikeTenantIssue,
   prepareClientAnswer,
   stayDurationFromPeriod,
 } from '../lib/scenarios.js';
-import { executeTool } from '../lib/tools.js';
+import { setApartmentsCache } from '../lib/catalog.js';
+import { buildUnitQuote, ensureUnitCatalogLookup, executeTool, handoffSearchGate } from '../lib/tools.js';
 import { unitFitsMoveIn } from '../lib/searchApartment.js';
 import { warmTestHandbooks } from './helpers.js';
 
@@ -27,6 +33,42 @@ test('room request ignores N-bedroom apartments', () => {
     false,
   );
   assert.equal(looksLikeRoomRequest('2 bedroom in marina'), false);
+});
+
+test('specific unit with ensuite room stays off sharing route', () => {
+  const state = createDialogState();
+  hydrateStateFromText(state, 'Interested in ensuite room unit 42.2 in Causeway Bay');
+  assert.equal(state.unitNumber, '42.2');
+  assert.notEqual(state.activeScenario, 'sharing');
+  assert.notEqual(state.apartmentType, 'room');
+
+  const withUnit = createDialogState();
+  withUnit.unitNumber = '42.2';
+  withUnit.unitLookupStatus = 'found';
+  hydrateStateFromText(withUnit, 'Yes, ensuite room please for 2 months');
+  assert.notEqual(withUnit.activeScenario, 'sharing');
+});
+
+test('robot template matches Colife Hong Kong manager', () => {
+  assert.equal(
+    looksLikeRobotTemplate(
+      'Hello, I am Colife Hong Kong manager. Please confirm unit 72.1 request.',
+    ),
+    true,
+  );
+});
+
+test('activate_scenario blocks sharing when unit is confirmed', async () => {
+  const state = createDialogState();
+  state.unitNumber = '42.2';
+  state.unitLookupStatus = 'found';
+  state.extras.allowedScenarios = ['sharing', 'private_apartment', 'postponed'];
+  const result = await executeTool(state, 'activate_scenario', { scenario: 'sharing' }, {
+    pendingAnswers: [],
+    pendingHandoff: null,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'unit_in_focus');
 });
 
 test('weekly stay maps to 1-14 days', () => {
@@ -110,11 +152,145 @@ test('sharing lead cannot search or get apartment min_price', async () => {
 });
 
 test('postponed threshold and unit availability fit', () => {
-  assert.equal(isPostponedMoveIn('15-12-2026'), true);
-  assert.equal(isPostponedMoveIn('09-12-2026'), false);
+  assert.equal(isPostponedMoveIn('15-05-2027'), true);
+  assert.equal(isPostponedMoveIn('15-03-2027'), false);
+  assert.equal(isPostponedMoveIn('01-04-2027', '2027-04-01'), false);
+  assert.equal(isPostponedMoveIn('02-04-2027', '2027-04-01'), true);
+  assert.equal(isPostponedMoveIn('15-12-2026', '2026-12-10'), true);
   assert.equal(unitFitsMoveIn('2026-11-30', '23-11-2026').fits, false);
   assert.equal(unitFitsMoveIn('2026-11-20', '23-11-2026').fits, true);
   assert.equal(unitFitsMoveIn('', '23-11-2026').known, false);
+});
+
+test('unit in catalog blocks postponed auto-route on same turn', () => {
+  setApartmentsCache(
+    [
+      {
+        uid: '72',
+        unitNumber: '72.1',
+        title: 'Single Room 72.1',
+        area: 'HKU',
+        type: 'Single room',
+        availableFrom: 'November',
+        price: 9520,
+        priceVariants: [{ period: '3-5 months', price: '10320' }],
+        priceUnit: 'month',
+        rentType: 'R2R',
+        category: 'A',
+        link: 'https://colife.hk/x',
+      },
+    ],
+    2,
+  );
+  const state = createDialogState();
+  state.extras.portalId = 2;
+  state.extras.postponedFromDate = '2027-04-01';
+  state.unitNumber = '72.1';
+  ensureUnitCatalogLookup(state);
+  hydrateStateFromText(state, 'unit 72.1 from 15 May 2027 for 5 months', {
+    postponedFromDate: '2027-04-01',
+  });
+  assert.equal(state.unitLookupStatus, 'found');
+  assert.notEqual(state.activeScenario, 'postponed');
+  state.period = 5;
+  const quote = buildUnitQuote(state, ensureUnitCatalogLookup(state));
+  assert.equal(quote.priceForPeriod, 10320);
+});
+
+test('vacancies and cooperation route to non_target in hydrate', () => {
+  assert.equal(looksLikeNonTarget('здравствуйте! какие у вас есть вакансии?'), true);
+  assert.equal(looksLikeNonTarget('здравствуйте! рассматриваете сотрудничества?'), true);
+  const state = createDialogState();
+  hydrateStateFromText(state, 'Hello, any job vacancies?');
+  assert.equal(state.activeScenario, 'non_target');
+  assert.equal(state.category, 'non_target');
+});
+
+test('short_term routes when allowed for HK', () => {
+  assert.equal(looksLikeShortTerm('на неделю'), true);
+  assert.equal(looksLikeShortTerm('weekly rental'), true);
+
+  const blocked = createDialogState();
+  blocked.extras.allowedScenarios = ['postponed', 'sharing', 'non_target'];
+  const blockedAct = activateScenario(blocked, 'short_term', blocked.extras.allowedScenarios);
+  assert.equal(blockedAct.ok, false);
+
+  const allowed = createDialogState();
+  allowed.extras.allowedScenarios = ['postponed', 'sharing', 'short_term', 'non_target'];
+  const ok = activateScenario(allowed, 'short_term', allowed.extras.allowedScenarios);
+  assert.equal(ok.ok, true);
+  assert.equal(allowed.activeScenario, 'short_term');
+});
+
+test('tenant breakage routes to non_target and leave is allowed', async () => {
+  assert.equal(looksLikeTenantIssue('Я живу у вас, поломка крана'), true);
+  assert.equal(looksLikeTenantIssue('Я живу в Дубае и ищу квартиру'), false);
+  assert.equal(looksLikeTenantIssue('у вас сайт не работает'), false);
+  assert.equal(looksLikeTenantIssue('живу у вас, хочу ещё квартиру'), false);
+  assert.equal(looksLikeTenantIssue('здравствуйте! у меня в квартире поломка'), true);
+  const state = createDialogState();
+  hydrateStateFromText(state, 'Я уже живу в вашей квартире, поломка — течёт вода');
+  assert.equal(state.activeScenario, 'non_target');
+  assert.equal(state.category, 'non_target');
+  assert.equal(state.extras.tenantIssue, true);
+  assert.equal(state.extras.routedByCode, true);
+  assert.equal(handoffSearchGate(state), null);
+  const runtime = {
+    pendingAnswers: ['Спасибо за обращение, хорошего дня!'],
+    pendingHandoff: null,
+  };
+  const leave = await executeTool(state, 'leave_chat', { reason: 'tenant_cs' }, runtime);
+  assert.equal(leave.left, true);
+});
+
+test('tenant hints accumulate across turns', () => {
+  const state = createDialogState();
+  hydrateStateFromText(state, 'здравствуйте! поломка крана');
+  assert.equal(state.extras.housingBreakageHint, true);
+  hydrateStateFromText(state, 'я уже живу в вашей квартире');
+  assert.equal(state.extras.tenantResidentHint, true);
+  assert.equal(state.activeScenario, 'non_target');
+  assert.equal(state.extras.tenantIssue, true);
+});
+
+test('May move-in before sharing routes postponed', () => {
+  const state = createDialogState();
+  state.extras.postponedFromDate = '2027-04-01';
+  hydrateStateFromText(state, 'Need a master-room from 15 May 2027', {
+    postponedFromDate: '2027-04-01',
+  });
+  assert.equal(state.activeScenario, 'postponed');
+  assert.notEqual(state.activeScenario, 'sharing');
+});
+
+test('bare greeting and RU type titles in prepareClientAnswer', () => {
+  assert.equal(isBareGreeting('привет'), true);
+  assert.equal(isBareGreeting('Hello!'), true);
+  assert.equal(isBareGreeting('привет, ищу студию'), false);
+  const out = prepareClientAnswer(
+    'Single Room in Kennedy Town looks good. Ensuite Room too?',
+    'ru',
+  );
+  assert.match(out, /личная комната/i);
+  assert.match(out, /комната с санузлом/i);
+  assert.doesNotMatch(out, /Single Room/i);
+});
+
+test('HK single/ensuite room is catalog search, not sharing', async () => {
+  assert.equal(looksLikeRoomRequest('I want a single room in HKU'), false);
+  assert.equal(looksLikeRoomRequest('ensuite room Causeway Bay'), false);
+  assert.equal(looksLikeRoomRequest('master-room in marina'), true);
+  const state = createDialogState();
+  state.extras.botDbId = 0;
+  hydrateStateFromText(state, 'single room next week budget 12000');
+  assert.notEqual(state.activeScenario, 'sharing');
+  assert.deepEqual(state.types, [10]);
+  const blocked = await executeTool(state, 'activate_scenario', { scenario: 'sharing' }, {
+    pendingAnswers: [],
+    pendingHandoff: null,
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'catalog_room_type');
 });
 
 test('clampToOneQuestion keeps a single ask', () => {

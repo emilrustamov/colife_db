@@ -112,10 +112,11 @@ class SandboxController extends Controller
         }
 
         try {
+            $timeout = max(60, (int) config('ol_bot.sandbox_timeout', 600));
             $response = Http::withHeaders([
                 'X-Sandbox-Token' => $token,
                 'Accept' => 'application/json',
-            ])->timeout(120)->post($base.$path, $payload);
+            ])->timeout($timeout)->connectTimeout(15)->post($base.$path, $payload);
 
             $body = $response->json();
             if (! is_array($body)) {

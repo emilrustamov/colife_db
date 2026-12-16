@@ -29,6 +29,10 @@ async function startWorkerForBot(row) {
   if (workers.has(key)) return workers.get(key);
   const model = await getAiModel(row.id || null, 'bitrix/bitrixgpt-5.5-thinking');
   const catalogSource = await getBotSetting(row.id || null, 'catalog_source', '');
+  const catalogUrlDefault = catalogSource === 'colife_hk'
+    ? 'https://colife.hk/catalog'
+    : 'https://colife.ae/catalog';
+  const catalogUrl = await getBotSetting(row.id || null, 'catalog_url', catalogUrlDefault);
   const postponedFromDate = await getBotSetting(
     row.id || null,
     'postponed_from_date',
@@ -55,6 +59,7 @@ async function startWorkerForBot(row) {
     openlineId: row.openline_id,
     crmEnabled: row.crm_enabled,
     catalogSource,
+    catalogUrl,
     crmWebhook,
     postponedFromDate,
     currency,

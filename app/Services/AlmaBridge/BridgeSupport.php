@@ -432,6 +432,15 @@ class BridgeSupport
             ."\n[url=".$url.']'.self::trans('comment.open_client_alma', [], $projectName).'[/url]';
     }
 
+    /**
+     * Timeline note when tenant contract is archived due to Bitrix archive stage.
+     */
+    public static function formatContractArchiveStageComment(?string $projectName = null): string
+    {
+        return '[color=#008000]'.self::trans('sync_ok_prefix', [], $projectName).'[/color]'
+            ."\n[b]".self::trans('comment.contract_archive_stage', [], $projectName).'[/b]';
+    }
+
     public static function formatUnitLink(int|string|null $almaUnitId, ?string $projectName = null): string
     {
         if ($almaUnitId === null || $almaUnitId === '') {
@@ -488,6 +497,9 @@ class BridgeSupport
         if (stripos($detail, 'Contract is already archived') !== false
             || stripos($detail, 'already archived') !== false) {
             return self::trans('error.already_archived', [], $projectName);
+        }
+        if (stripos($detail, 'No TenantContract matches') !== false) {
+            return self::trans('error.tenant_contract_not_found', [], $projectName);
         }
         if (self::isMissingObjectMessage($detail)) {
             $bitrixId = self::extractBitrixIdFromMessage($detail);

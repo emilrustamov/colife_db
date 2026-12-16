@@ -1,5 +1,4 @@
 import olBotConfig from '../config/ol-bot.js';
-import { loadApartments } from './catalog.js';
 import { matchAreasInText } from './handbook.js';
 import { typeToLabel } from './types.js';
 
@@ -57,23 +56,84 @@ function monthIndexFromName(mon) {
 function daysUntilDate(day, month, year) {
   if (!Number.isFinite(day) || !Number.isFinite(month) || month < 0) return undefined;
   const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   let y = year != null ? year : now.getFullYear();
-  const target = new Date(y, month, day);
-  if (target < now) target.setFullYear(y + 1);
-  const diff = Math.ceil((target.getTime() - now.getTime()) / 86400000);
+  let target = new Date(y, month, day);
+  if (Number.isNaN(target.getTime())) return undefined;
+  if (year == null && target.getTime() < today.getTime()) {
+    target = new Date(y + 1, month, day);
+  }
+  const diff = Math.round((target.getTime() - today.getTime()) / 86400000);
   return Number.isFinite(diff) && diff >= 0 ? diff : undefined;
+}
+
+// RU stems need [а-яё]* endings; EN forms must not match inside "month"/"months".
+const MONTH_RU_RE = 'январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр';
+const MONTH_EN_RE =
+  'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec';
+
+/**
+ * Calendar date at local midnight; rolls to next year when day/month already passed.
+ *
+ * @param {number} day
+ * @param {number} month zero-based
+ * @param {number|undefined} year
+ * @param {{ nextDay?: boolean }} [opts]
+ * @returns {Date|null}
+ */
+function calendarDate(day, month, year, opts = {}) {
+  if (!Number.isFinite(day) || !Number.isFinite(month) || month < 0 || day < 1 || day > 31) {
+    return null;
+  }
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let y = year != null ? Number(year) : now.getFullYear();
+  let d = new Date(y, month, day);
+  if (Number.isNaN(d.getTime())) return null;
+  if (year == null && d.getTime() < today.getTime()) {
+    if (opts.pastAsToday) {
+      const daysPast = Math.round((today.getTime() - d.getTime()) / 86400000);
+      // Recent "From" badge (≤14d) → available today; older month/day → next year.
+      d = daysPast <= 14
+        ? today
+        : new Date(y + 1, month, day);
+    } else {
+      d = new Date(y + 1, month, day);
+    }
+  }
+  if (opts.nextDay) {
+    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+    if (opts.pastAsToday && d.getTime() < today.getTime()) {
+      const daysPast = Math.round((today.getTime() - d.getTime()) / 86400000);
+      d = daysPast <= 14 ? today : new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
+    }
+  }
+  return d;
 }
 
 /**
  * @param {string|null|undefined} value
  * @returns {Date|null}
  */
-/**
- * @param {string|null|undefined} value
- * @returns {Date|null}
- */
 export function parseIsoDate(value) {
   const raw = String(value || '').trim();
+  if (!raw) return null;
+  if (/^(now|available|immediately|asap|сразу|сейчас|сегодня|today)$/i.test(raw)) {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  if (/^(tomorrow|завтра)$/i.test(raw)) {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    d.setDate(d.getDate() + 1);
+    return d;
+  }
+  if (/^(next\s+week|следующ\w*\s+недел\w*)$/i.test(raw)) {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    d.setDate(d.getDate() + 7);
+    return d;
+  }
   let m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (m) {
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -84,13 +144,132 @@ export function parseIsoDate(value) {
     const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
     return Number.isNaN(d.getTime()) ? null : d;
   }
+  m = raw.match(
+    new RegExp(
+      `^(?:from|till|until|to)\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_EN_RE})\\b(?:\\s+(\\d{4}))?$`,
+      'i',
+    ),
+  );
+  if (m) {
+    const till = /^till|^until|^to\b/i.test(raw);
+    return calendarDate(
+      Number.parseInt(m[1], 10),
+      monthIndexFromName(m[2]),
+      m[3] ? Number(m[3]) : undefined,
+      { nextDay: till, pastAsToday: true },
+    );
+  }
+  m = raw.match(
+    new RegExp(
+      `^(?:from\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_EN_RE})\\b(?:\\s+(\\d{4}))?$`,
+      'i',
+    ),
+  );
+  if (m) {
+    const hasFrom = /^from\s+/i.test(raw);
+    return calendarDate(
+      Number.parseInt(m[1], 10),
+      monthIndexFromName(m[2]),
+      m[3] ? Number(m[3]) : undefined,
+      { pastAsToday: hasFrom },
+    );
+  }
+  m = raw.match(
+    new RegExp(
+      `^(?:from\\s+)?(${MONTH_EN_RE})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+(\\d{4}))?$`,
+      'i',
+    ),
+  );
+  if (m) {
+    return calendarDate(
+      Number.parseInt(m[2], 10),
+      monthIndexFromName(m[1]),
+      m[3] ? Number(m[3]) : undefined,
+    );
+  }
+  m = raw.match(new RegExp(`^(${MONTH_EN_RE})$`, 'i'));
+  if (m) {
+    return monthOnlyAvailability(monthIndexFromName(m[1]));
+  }
+  m = raw.match(new RegExp(`^(${MONTH_RU_RE})[а-яё]*$`, 'i'));
+  if (m) {
+    return monthOnlyAvailability(monthIndexFromName(m[1]));
+  }
   return null;
 }
 
 /**
+ * Bare month on a listing: if that month already started/passed this year — available today;
+ * otherwise 1st of that month this year (no next-year roll).
+ *
+ * @param {number} month zero-based
+ * @returns {Date|null}
+ */
+function monthOnlyAvailability(month) {
+  if (!Number.isFinite(month) || month < 0) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const first = new Date(now.getFullYear(), month, 1);
+  if (Number.isNaN(first.getTime())) return null;
+  return first.getTime() <= today.getTime() ? today : first;
+}
+
+/**
+ * Format local date as DD-MM-YYYY.
+ *
+ * @param {Date} date
+ * @returns {string}
+ */
+function formatDdMmYyyyDate(date) {
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+/**
+ * Normalize client/tool move-in: past calendar years bump forward to the next valid date.
+ *
+ * @param {string|null|undefined} value
+ * @returns {string|null}
+ */
+export function normalizeMoveInDate(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const parsed = parseIsoDate(raw);
+  if (!parsed) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let d = parsed;
+  while (d.getTime() < today.getTime()) {
+    d = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
+  }
+  return formatDdMmYyyyDate(d);
+}
+
+/**
+ * Max allowed move-in for a unit (Main HK step 3): if already available → today+14,
+ * else availableFrom+14.
+ *
+ * @param {Date} available
+ * @param {Date} [today]
+ * @returns {Date}
+ */
+export function maxMoveInFromAvailability(available, today = new Date()) {
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const avail = new Date(available.getFullYear(), available.getMonth(), available.getDate());
+  const anchor = avail.getTime() <= start.getTime() ? start : avail;
+  const max = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
+  max.setDate(max.getDate() + 14);
+  return max;
+}
+
+/**
+ * Unit fits move-in when move-in is on/after availableFrom and on/before maxMoveIn (14-day window).
+ *
  * @param {string|null|undefined} availableFrom
  * @param {string|null|undefined} moveInDdMmYyyy
- * @returns {{ known: boolean, fits: boolean|null, availableFrom: string, moveIn: string|null }}
+ * @returns {{ known: boolean, fits: boolean|null, availableFrom: string, moveIn: string|null, maxMoveIn: string|null, reason: string|null }}
  */
 export function unitFitsMoveIn(availableFrom, moveInDdMmYyyy) {
   const availableRaw = String(availableFrom || '').trim();
@@ -98,16 +277,54 @@ export function unitFitsMoveIn(availableFrom, moveInDdMmYyyy) {
   const available = parseIsoDate(availableRaw);
   const moveIn = parseIsoDate(moveRaw);
   if (!availableRaw || !available) {
-    return { known: false, fits: null, availableFrom: availableRaw, moveIn: moveRaw };
+    return {
+      known: false,
+      fits: null,
+      availableFrom: availableRaw,
+      moveIn: moveRaw,
+      maxMoveIn: null,
+      reason: null,
+    };
   }
+  const maxMove = maxMoveInFromAvailability(available);
+  const maxMoveIn = formatDdMmYyyyDate(maxMove);
   if (!moveIn) {
-    return { known: true, fits: null, availableFrom: availableRaw, moveIn: moveRaw };
+    return {
+      known: true,
+      fits: null,
+      availableFrom: availableRaw,
+      moveIn: moveRaw,
+      maxMoveIn,
+      reason: null,
+    };
+  }
+  if (moveIn.getTime() < available.getTime()) {
+    return {
+      known: true,
+      fits: false,
+      availableFrom: availableRaw,
+      moveIn: moveRaw,
+      maxMoveIn,
+      reason: 'before_available',
+    };
+  }
+  if (moveIn.getTime() > maxMove.getTime()) {
+    return {
+      known: true,
+      fits: false,
+      availableFrom: availableRaw,
+      moveIn: moveRaw,
+      maxMoveIn,
+      reason: 'after_max_window',
+    };
   }
   return {
     known: true,
-    fits: available.getTime() <= moveIn.getTime(),
+    fits: true,
     availableFrom: availableRaw,
     moveIn: moveRaw,
+    maxMoveIn,
+    reason: null,
   };
 }
 
@@ -125,11 +342,6 @@ function availableByMoveIn(availableFrom, moveIn) {
   const fit = unitFitsMoveIn(availableFrom, `${yyyy}-${mm}-${dd}`);
   return fit.known && fit.fits === true;
 }
-
-// RU stems need [а-яё]* endings; EN forms must not match inside "month"/"months".
-const MONTH_RU_RE = 'январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр';
-const MONTH_EN_RE =
-  'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec';
 
 /**
  * @param {string} text
@@ -349,6 +561,8 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
 
   /** @type {number[]} */
   const types = [];
+  if (/\bensuite(?:\s+room)?\b/i.test(t)) types.push(11);
+  if (/\bsingle\s+room\b/i.test(t)) types.push(10);
   if (/\bstudio\b|студи/i.test(t)) types.push(0);
   if (/\b2\s*-?\s*br\b|\b2\s*bedroom\b|2[- ]?комнат|двухкомнат/i.test(t)) types.push(2);
   if (/\b1\s*-?\s*br\b|\b1\s*bedroom\b|1[- ]?комнат|однокомнат/i.test(t)) types.push(1);
@@ -435,16 +649,34 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
 }
 
 /**
+ * @param {string|null|undefined} label
+ * @param {number} fallback
+ * @returns {{ period: number, periodMax: number }}
+ */
+function parsePeriodBounds(label, fallback) {
+  const s = String(label || '').trim();
+  const range = s.match(/(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)/);
+  if (range) {
+    return { period: Number(range[1]), periodMax: Number(range[2]) };
+  }
+  const n = Number.parseFloat(s);
+  if (Number.isFinite(n)) return { period: n, periodMax: n };
+  return { period: fallback, periodMax: fallback };
+}
+
+/**
  * @param {object} item
- * @returns {Array<{period:number, price:number}>}
+ * @returns {Array<{period:number, periodMax:number, price:number}>}
  */
 export function convertPriceVariants(item) {
+  const fallback = item.priceUnit === 'year' ? 12 : 1;
   const raw = item.priceVariants || [];
   const variants = raw
     .map((v) => {
-      const periodParts = String(v.period || '').split(' ');
+      const bounds = parsePeriodBounds(v.period, fallback);
       return {
-        period: Number.parseFloat(periodParts[0]) || (item.priceUnit === 'year' ? 12 : 1),
+        period: bounds.period,
+        periodMax: bounds.periodMax,
         price: Number.parseFloat(String(v.price || '').replace(/\s+/g, '')),
       };
     })
@@ -452,7 +684,8 @@ export function convertPriceVariants(item) {
     .sort((a, b) => a.period - b.period);
   if (!variants.length && Number.isFinite(item.price)) {
     variants.push({
-      period: item.priceUnit === 'year' ? 12 : 1,
+      period: fallback,
+      periodMax: fallback,
       price: item.price,
     });
   }
@@ -460,21 +693,43 @@ export function convertPriceVariants(item) {
 }
 
 /**
- * Pick ladder price for a stay length (months). Without period — cheapest rung.
+ * Whether stay length is covered by a ladder band (exact or range). No climb to another rung.
  *
- * @param {Array<{period:number, price:number}>} priceVariants
+ * @param {Array<{period:number, periodMax?:number, price?:number}>} priceVariants
+ * @param {number|null|undefined} period
+ * @returns {boolean}
+ */
+export function periodCoveredByLadder(priceVariants, period) {
+  if (period == null || !Number.isFinite(Number(period)) || Number(period) <= 0) return false;
+  const stay = Number(period);
+  for (const pv of priceVariants || []) {
+    const min = Number(pv.period);
+    const max = pv.periodMax != null ? Number(pv.periodMax) : min;
+    if (!Number.isFinite(min)) continue;
+    if (stay >= min && stay <= (Number.isFinite(max) ? max : min)) return true;
+  }
+  return false;
+}
+
+/**
+ * Pick ladder price for a stay length (months). Without period — cheapest rung.
+ * With period — only a covering band; no fallback to another rung.
+ *
+ * @param {Array<{period:number, periodMax?:number, price:number}>} priceVariants
  * @param {number|null|undefined} period
  * @returns {number|null}
  */
 export function getPriceToCheck(priceVariants, period) {
   if (!priceVariants.length) return null;
   if (period) {
-    let latestPrice;
-    for (const pv of priceVariants) {
-      if (pv.period >= period) return pv.price;
-      latestPrice = pv.price;
-    }
-    return latestPrice ?? null;
+    const stay = Number(period);
+    if (!Number.isFinite(stay) || stay <= 0) return null;
+    const ranged = priceVariants.find((pv) => {
+      const min = pv.period;
+      const max = pv.periodMax != null ? pv.periodMax : pv.period;
+      return stay >= min && stay <= max;
+    });
+    return ranged ? ranged.price : null;
   }
   return Math.min(...priceVariants.map((item) => item.price));
 }
@@ -527,7 +782,8 @@ function findMatchingApartments(args, sourceApartments) {
    */
   const checkType = (item, typeLabels) => {
     if (!typeLabels.length) return true;
-    return typeLabels.some((v) => v === item.type);
+    const itemType = String(item.type || '').toLowerCase();
+    return typeLabels.some((v) => String(v).toLowerCase() === itemType);
   };
 
   /**
@@ -629,7 +885,10 @@ function findMatchingApartments(args, sourceApartments) {
  * @param {object[]} [sourceApartments]
  * @returns {{ apartments?: object[], error?: string, agentInstruction?: string }}
  */
-export function searchApartments(args, sourceApartments = loadApartments()) {
+export function searchApartments(args, sourceApartments) {
+  if (!Array.isArray(sourceApartments)) {
+    return { error: 'not_found', emptyCatalog: true, agentInstruction: 'Catalog source missing (portalId).' };
+  }
   const found = findMatchingApartments(args, sourceApartments);
   if (found.emptyCatalog) {
     return {
@@ -667,21 +926,21 @@ export function searchApartments(args, sourceApartments = loadApartments()) {
   return {
     apartments: found.matches.map((item) => {
       const variants = convertPriceVariants(item);
-      const priceForPeriod = getPriceToCheck(variants, found.period);
+      const stay = found.period != null && Number(found.period) > 0 ? Number(found.period) : null;
+      const priceForPeriod = stay != null ? getPriceToCheck(variants, stay) : null;
       const apartment = {
         apartmentId: item.apartmentId,
         link: item.link,
         area: item.area,
         type: item.type,
         title: item.title,
-        price: item.price,
-        priceForPeriod: priceForPeriod ?? item.price,
-        period: found.period ?? null,
+        price: priceForPeriod != null ? priceForPeriod : item.price,
+        period: stay,
         priceUnit: item.priceUnit,
         priceVariants: item.priceVariants,
         availableFrom: item.availableFrom || '',
-        text: item.text,
       };
+      if (priceForPeriod != null) apartment.priceForPeriod = priceForPeriod;
       if (item.comment) apartment.comment = item.comment;
       return { apartment };
     }),
@@ -696,7 +955,7 @@ export function searchApartments(args, sourceApartments = loadApartments()) {
  * @param {object[]} [sourceApartments]
  * @returns {{ category?: string, hasMatch?: boolean, agentInstruction: string, error?: string }}
  */
-export function classifyBudgetTarget(args, sourceApartments = loadApartments()) {
+export function classifyBudgetTarget(args, sourceApartments) {
   const price = args.price ?? 0;
   const days = args.days_to_checkin;
 
@@ -707,7 +966,7 @@ export function classifyBudgetTarget(args, sourceApartments = loadApartments()) 
     };
   }
 
-  if (!sourceApartments.length) {
+  if (!Array.isArray(sourceApartments) || !sourceApartments.length) {
     return {
       error: 'not_found',
       agentInstruction: 'каталог пустой, переведи на оператора',
@@ -717,7 +976,11 @@ export function classifyBudgetTarget(args, sourceApartments = loadApartments()) 
   // Absolute catalog floor (no PRICE_FLEX): below min → out_of_budget even if urgent/supertarget window.
   const typeLabels = (args.types ?? []).map((item) => typeToLabel(item)).filter(Boolean);
   const floorPrices = sourceApartments
-    .filter((item) => !typeLabels.length || typeLabels.includes(String(item.type || '')))
+    .filter((item) => {
+      if (!typeLabels.length) return true;
+      const itemType = String(item.type || '').toLowerCase();
+      return typeLabels.some((v) => String(v).toLowerCase() === itemType);
+    })
     .map((item) => getPriceToCheck(convertPriceVariants(item), args.period))
     .filter((n) => Number.isFinite(n) && n > 0);
   const catalogMin = floorPrices.length ? Math.min(...floorPrices) : null;
@@ -734,10 +997,9 @@ export function classifyBudgetTarget(args, sourceApartments = loadApartments()) 
   const found = findMatchingApartments(args, sourceApartments);
   if (!found.matches.length) {
     return {
-      category: 'out_of_budget',
       hasMatch: false,
       agentInstruction:
-        '*ВЫЗОВИ* qualify_lead с категорией out_of_budget. Дальше по сценарию: гибкие даты/районы/типы и поиск; шеринг предлагай без цен на комнаты; не уходи молча.',
+        'No match for current filters — not automatically out_of_budget. Ask ONE flex (area OR type OR move-in OR budget), then search_apartments. qualify_lead(out_of_budget) only when budget is below catalog min.',
     };
   }
 

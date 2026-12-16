@@ -102,6 +102,29 @@ function editionSku(product) {
 }
 
 /**
+ * @param {object} edition
+ * @param {object} source
+ * @returns {string}
+ */
+/**
+ * AE editions use "Contract period"; HK uses "Period".
+ *
+ * @param {object} edition
+ * @param {object} source
+ * @returns {string}
+ */
+export function editionPeriodLabel(edition, source) {
+  const raw = String(
+    edition?.['Contract period']
+      || edition?.Period
+      || edition?.period
+      || '',
+  ).trim();
+  if (raw) return raw;
+  return source.priceUnit === 'year' ? '12 months' : '1 month';
+}
+
+/**
  * @param {object} product
  * @param {object} source
  * @returns {Array<{ period: string, price: string }>}
@@ -111,9 +134,8 @@ function editionPriceVariants(product, source) {
   for (const ed of product.editions || []) {
     const price = Number.parseFloat(String(ed?.price || '').replace(/\s+/g, ''));
     if (!Number.isFinite(price)) continue;
-    const period = String(ed?.['Contract period'] || '').trim();
     variants.push({
-      period: period || (source.priceUnit === 'year' ? '12 months' : '1 month'),
+      period: editionPeriodLabel(ed, source),
       price: String(Math.round(price)),
     });
   }
@@ -121,11 +143,75 @@ function editionPriceVariants(product, source) {
 }
 
 /**
+ * Shortest-stay rung first (HK ranges like "1-2 months", AE "1 month").
+ *
+ * @param {string} periodLabel
+ * @returns {number}
+ */
+function periodSortKey(periodLabel) {
+  const s = String(periodLabel || '');
+  const range = s.match(/(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)/);
+  if (range) return Number(range[1]);
+  const n = Number.parseFloat(s);
+  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Tilda mark is availability only when it looks like a date/from-badge, not promo ("NEW").
+ *
+ * @param {string} mark
+ * @returns {boolean}
+ */
+export function isAvailabilityMark(mark) {
+  const s = String(mark || '').trim();
+  if (!s) return false;
+  if (/^(new|sale|hit|hot|promo|top|-%|\d+\s*%)$/i.test(s)) return false;
+  if (/^(now|available|immediately|asap|сразу|сейчас)\b/i.test(s)) return true;
+  if (/^(from|till|until|to|с)\s+/i.test(s)) return true;
+  if (
+    /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)$/i.test(
+      s,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b/i.test(
+      s,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\s+\d{1,2}\b/i.test(
+      s,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @param {string} mark
+ * @param {Record<string, string>} chars
+ * @returns {string}
+ */
+export function resolveAvailableFrom(mark, chars) {
+  const m = String(mark || '').trim();
+  if (isAvailabilityMark(m)) return m;
+  return String(chars['Available from'] || chars['Moving date'] || '').trim();
+}
+
+/**
+ * Field contract AE/HK Tilda → apartment row.
+ * period: AE `Contract period`, HK `Period`; availableFrom: date-like mark else characteristics.
+ *
  * @param {object} product
  * @param {object} source
  * @returns {object}
  */
-function normalizeProduct(product, source) {
+export function normalizeCatalogProduct(product, source) {
   const chars = charsToMap(product.characteristics);
   const fromEditions = editionPriceVariants(product, source);
   const basePrice = Number.parseFloat(String(product.price || '').replace(/\s+/g, ''));
@@ -139,8 +225,11 @@ function normalizeProduct(product, source) {
           },
         ]
       : [];
-  const price = priceVariants.length
-    ? Number.parseFloat(priceVariants[0].price)
+  const sortedVariants = [...priceVariants].sort(
+    (a, b) => periodSortKey(a.period) - periodSortKey(b.period),
+  );
+  const price = sortedVariants.length
+    ? Number.parseFloat(sortedVariants[0].price)
     : Number.isFinite(basePrice)
       ? basePrice
       : null;
@@ -153,6 +242,7 @@ function normalizeProduct(product, source) {
     product.sku ||
     skuFromEdition ||
     '';
+  const availableFrom = resolveAvailableFrom(product.mark, chars);
 
   return {
     uid: String(product.uid),
@@ -163,15 +253,51 @@ function normalizeProduct(product, source) {
     area: chars.Area || '',
     type: chars.Type || '',
     capacity: chars.Capacity || '',
-    availableFrom: chars['Available from'] || chars['Moving date'] || '',
+    availableFrom,
     rentType: source.rentType,
     category: source.category,
     source: source.name,
     priceUnit: source.priceUnit,
     price: Number.isFinite(price) ? price : null,
-    priceVariants,
+    priceVariants: sortedVariants.length ? sortedVariants : priceVariants,
     text: stripHtml(product.text || product.descr || '').slice(0, 2500),
   };
+}
+
+/**
+ * @param {object} source
+ * @param {string} referer
+ * @returns {Promise<object[]>}
+ */
+/**
+ * @param {string} url
+ * @param {string} referer
+ * @returns {Promise<Response>}
+ */
+async function fetchCatalogUrl(url, referer) {
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 ColifeAIBot/1.0',
+          Referer: referer,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) {
+        throw new Error(`Catalog HTTP ${res.status}`);
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'fetch failed'));
 }
 
 /**
@@ -186,20 +312,12 @@ async function fetchStorepart(source, referer) {
       `https://store.tildaapi.com/api/getproductslist/` +
       `?storepartuid=${source.storepartuid}&recid=${source.recid}` +
       `&slice=${slice}&getparts=true&getoptions=true`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 ColifeAIBot/1.0',
-        Referer: referer,
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`Catalog HTTP ${res.status} for ${source.name} slice ${slice}`);
-    }
+    const res = await fetchCatalogUrl(url, referer);
     const data = await res.json();
     const products = data.products || [];
     if (!products.length) break;
     for (const product of products) {
-      items.push(normalizeProduct(product, source));
+      items.push(normalizeCatalogProduct(product, source));
     }
     if (items.length >= Number(data.total || 0)) break;
   }
@@ -485,7 +603,11 @@ function summarizeFilters(filters) {
  * @param {number|null|undefined} [portalId]
  * @returns {object[]}
  */
-export function loadApartments(portalId = null) {
-  const id = Number(portalId) || 0;
+export function loadApartments(portalId) {
+  const id = Number(portalId);
+  if (!Number.isFinite(id) || id <= 0) {
+    console.error('loadApartments: portalId required', { portalId });
+    return [];
+  }
   return apartmentsByPortal.get(id) || [];
 }

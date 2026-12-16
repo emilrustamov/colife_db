@@ -7,5 +7,6 @@ return [
     'ai_model' => env('OL_BOT_AI_MODEL', 'bitrix/bitrixgpt-5.5-thinking'),
     'sandbox_url' => rtrim((string) env('OL_BOT_SANDBOX_URL', 'http://127.0.0.1:3010'), '/'),
     'sandbox_token' => (string) env('OL_BOT_SANDBOX_TOKEN', ''),
+    'sandbox_timeout' => (int) env('OL_BOT_SANDBOX_TIMEOUT', 600),
     'postponed_from_date' => env('OL_BOT_POSTPONED_FROM_DATE', '2026-12-10'),
 ];

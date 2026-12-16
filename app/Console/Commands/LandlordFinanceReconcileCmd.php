@@ -30,11 +30,12 @@ class LandlordFinanceReconcileCmd extends Command
         );
 
         $this->info(sprintf(
-            'checked=%d matched=%d mismatched=%d missing_bitrix=%d',
+            'checked=%d matched=%d mismatched=%d missing_bitrix=%d inactive_actionable=%d',
             $summary['checked'],
             $summary['matched'],
             $summary['mismatched'],
             $summary['missing_bitrix'],
+            $summary['inactive_actionable'],
         ));
 
         foreach ($summary['issues'] as $issue) {

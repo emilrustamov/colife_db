@@ -24,5 +24,6 @@ alwaysApply: true
 - OL Bot — свой Vibecode OL-бот с начинкой Wikibot (`vibecode-openlines-bot`, supervisor `colife-ol-bot`), админка `/ol-bot/*`, таблицы `ol_bot_*`. Не смешивать с Open Lines Source / Wikibot billing. См. `docs/OL_BOT.md`.
 - Telegram alerts — редкие крит. алерты в ColifeErrorsBot (OAuth Bitrix / disk sync / паузы queue / supervisor / `/up`), `telegram:health`, `telegram:setup`, `Telegram*`, `TELEGRAM_*`. См. `docs/TELEGRAM_ALERTS.md`.
 - Prices / календарь цен — occupancy/revenue отчёт из `unit_stays`, `prices:calculate`, `price_monthly_reports`, домен `prices.colifeb24apps.com`, `Prices*`. Не второй Bitrix-sync 144/167/183. См. `docs/PRICES.md`.
+- GREEN-API Bitrix — Nest-адаптер WhatsApp → КЦ/OL (`greenapi-bitrix24`, supervisor `colife-greenapi`, `green.colifeb24apps.com`). Не смешивать с Wazzup/ChatApp / Open Lines Source / OL Bot. См. `docs/GREEN_API.md`.
 
 Не смешивай задачи доп. модулей с логикой основной синхронизации/хранилища без явного запроса.

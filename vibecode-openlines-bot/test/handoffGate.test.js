@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDialogState } from '../lib/state.js';
-import { handoffSearchGate, executeTool } from '../lib/tools.js';
+import { handoffSearchGate, executeTool, searchFiltersReady } from '../lib/tools.js';
 import { hydrateStateFromText } from '../lib/scenarios.js';
 import { setApartmentsCache } from '../lib/catalog.js';
 import { warmTestHandbooks } from './helpers.js';
@@ -36,12 +36,17 @@ test('gate blocks leave before any search', () => {
 test('gate allows terminal scenarios without search', () => {
   const state = createDialogState();
   state.activeScenario = 'postponed';
+  state.extras.routedByCode = true;
   assert.equal(handoffSearchGate(state), null);
+  const modelOnly = createDialogState();
+  modelOnly.activeScenario = 'postponed';
+  assert.equal(handoffSearchGate(modelOnly)?.error, 'terminal_not_code_routed');
 });
 
 test('gate blocks after first not_found until flex + retry', async () => {
-  setApartmentsCache(sample);
+  setApartmentsCache(sample, 1);
   const state = createDialogState();
+  state.extras.portalId = 1;
   const runtime = { pendingAnswers: [], pendingHandoff: null };
 
   const miss = await executeTool(
@@ -88,4 +93,66 @@ test('gate allows leave when offers were already shown', () => {
   state.searchAttempts = 0;
   state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
   assert.equal(handoffSearchGate(state), null);
+});
+
+test('unit in focus blocks leave even when unit link was shown', () => {
+  const state = createDialogState();
+  state.unitNumber = '72.1';
+  state.unitLookupStatus = 'found';
+  state.shownLinks = ['https://colife.hk/x'];
+  state.transcript = ['User: 5 month'];
+  const gated = handoffSearchGate(state);
+  assert.equal(gated?.error, 'unit_in_focus');
+  state.transcript = ['User: please connect me to an operator'];
+  assert.equal(handoffSearchGate(state), null);
+});
+
+test('unit in focus allows leave on booking confirmation', () => {
+  const state = createDialogState();
+  state.unitNumber = '72.1';
+  state.unitLookupStatus = 'found';
+  state.shownLinks = ['https://colife.hk/x'];
+  state.transcript = ['User: хочу забронировать'];
+  assert.equal(handoffSearchGate(state), null);
+});
+
+test('corporate does not force catalog search filters', () => {
+  const state = createDialogState();
+  state.activeScenario = 'corporate_accommodation';
+  state.category = 'corporate_accommodation';
+  state.budget = 20000;
+  state.period = 6;
+  assert.equal(searchFiltersReady(state), false);
+});
+
+test('two empty searches without client flex still require flex', async () => {
+  setApartmentsCache(sample, 1);
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  await executeTool(state, 'search_apartments', { area: ['JVC'], types: [0], price: 1000, period: 1 }, runtime);
+  await executeTool(state, 'search_apartments', { area: ['JVC'], types: [0], price: 1000, period: 1 }, runtime);
+  assert.equal(state.searchAttempts, 2);
+  assert.equal(state.extras.flexApplied, undefined);
+  assert.equal(handoffSearchGate(state)?.error, 'flex_required');
+});
+
+test('corporate leave does not require catalog search', async () => {
+  const state = createDialogState();
+  state.activeScenario = 'corporate_accommodation';
+  state.category = 'corporate_accommodation';
+  state.transcript = ['User: company housing for 10 people'];
+  assert.equal(handoffSearchGate(state)?.error, 'corporate_handoff_reason_required');
+  assert.equal(
+    handoffSearchGate(state, 'передаю специалисту по корпоративному размещению'),
+    null,
+  );
+  const runtime = { pendingAnswers: ['Подключаю специалиста Colife.'], pendingHandoff: null };
+  const leave = await executeTool(
+    state,
+    'leave_chat',
+    { reason: 'передаю специалисту по корпоративному размещению' },
+    runtime,
+  );
+  assert.equal(leave.left, true);
 });

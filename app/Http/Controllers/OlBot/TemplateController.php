@@ -78,6 +78,26 @@ class TemplateController extends Controller
     }
 
     /**
+     * Staff-facing runtime gates description (skill:runtime_gates) — single admin source for the catalog text.
+     */
+    public function gates(Request $request): Response
+    {
+        $bot = OlBotContext::current($request);
+        [$active, $history, $bindings] = $this->catalog($bot);
+
+        return Inertia::render('OlBot/Templates/Gates', [
+            'scope' => $this->scopePayload(
+                'skill:runtime_gates',
+                $active->get('skill:runtime_gates'),
+                $bindings,
+                'runtime_gates',
+            ),
+            'history' => $history,
+            ...$this->botProps($bot),
+        ]);
+    }
+
+    /**
      * Switch runtime AI model (Alaio catalog).
      */
     public function updateModel(Request $request, OlBotAlaioQuota $alaioQuota): RedirectResponse
@@ -735,6 +755,9 @@ class TemplateController extends Controller
         if (str_starts_with($scope, 'scenario:')) {
             return route('ol-bot.templates.scenario', ['name' => substr($scope, 9)] + $params);
         }
+        if ($scope === 'skill:runtime_gates') {
+            return route('ol-bot.templates.gates', $params);
+        }
         if (str_starts_with($scope, 'skill:')) {
             return route('ol-bot.templates.skill', ['name' => substr($scope, 6)] + $params);
         }
@@ -751,6 +774,10 @@ class TemplateController extends Controller
      */
     private function editUrlForType(OlBotBot $bot, string $type, string $name): string
     {
+        if ($type === 'skill' && $name === 'runtime_gates') {
+            return route('ol-bot.templates.gates', ['bot' => $bot->slug]);
+        }
+
         return match ($type) {
             'scenario' => route('ol-bot.templates.scenario', ['bot' => $bot->slug, 'name' => $name]),
             'skill' => route('ol-bot.templates.skill', ['bot' => $bot->slug, 'name' => $name]),
