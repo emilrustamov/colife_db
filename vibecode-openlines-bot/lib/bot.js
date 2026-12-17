@@ -12,7 +12,12 @@ import {
   handoffSearchGate,
   searchFiltersReady,
 } from './tools.js';
-import { explicitLanguageSwitch, guardMakeAnswer, looksLikeGoodbye } from './answerGuard.js';
+import {
+  explicitLanguageSwitch,
+  guardMakeAnswer,
+  looksLikeGoodbye,
+  nextMissingQualifyNoticeKey,
+} from './answerGuard.js';
 import {
   upsertChat,
   insertMessage,
@@ -35,6 +40,7 @@ import {
   freeClientText,
   hydrateStateFromTranscript,
   isBareGreeting,
+  isPostponedMoveIn,
   isRobotOnlyMessage,
   languageSourceText,
   loadScenarioNames,
@@ -123,6 +129,15 @@ async function forceCatalogSearchIfNeeded(attemptMessages, runtime, state, step)
   if ((state.shownLinks || []).length) return false;
   if (step >= 5) return false;
   if (state.handedOff || runtime.pendingHandoff) return false;
+  if (
+    state.unitLookupStatus === 'not_found'
+    && isPostponedMoveIn(
+      state.routingMoveInDate || state.savedMoveInDate,
+      state.extras?.postponedFromDate,
+    )
+  ) {
+    return false;
+  }
 
   runtime.forcedSearch = true;
   runtime.pendingAnswers = [];
@@ -167,6 +182,9 @@ async function forceCatalogSearchIfNeeded(attemptMessages, runtime, state, step)
     tool_call_id: forcedId,
     content: JSON.stringify(result),
   });
+  const unitMiss = state.unitLookupStatus === 'not_found' && state.unitNumber
+    ? ` Unit ${state.unitNumber} is unavailable — present these alternatives. Do not ask to raise budget or change type if those fields are already in Dialog state.`
+    : '';
   attemptMessages.push({
     role: 'system',
     content: [
@@ -174,9 +192,27 @@ async function forceCatalogSearchIfNeeded(attemptMessages, runtime, state, step)
       `Result count N=${n}. Call make_answer now with these options.`,
       'Every option MUST include its link. Do not write "several/a few options" if N=1.',
       'Do not say wait / searching without sending the options in this same turn.',
-    ].join(' '),
+      unitMiss,
+    ].filter(Boolean).join(' '),
   });
   return true;
+}
+
+/**
+ * Compact slot snapshot for turn meta / miss analysis.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @returns {{ budget: boolean, period: boolean, move_in: boolean, type: boolean }}
+ */
+function slotsSnapshot(state) {
+  return {
+    budget: Number(state.budget) > 0,
+    period: Number(state.period) > 0,
+    move_in: Boolean(
+      state.routingMoveInDate || state.savedMoveInDate || state.extras?.days_to_checkin != null,
+    ),
+    type: Boolean(state.apartmentType || (Array.isArray(state.types) && state.types.length)),
+  };
 }
 
 /**
@@ -581,6 +617,7 @@ export function createBotWorker(config) {
         postponedFromDate: live.postponedFromDate,
         allowedScenarios,
       });
+      state.extras.slotsAfterHydrate = slotsSnapshot(state);
       if (state.unitNumber && state.unitLookupStatus === 'found') {
         const hit = ensureUnitCatalogLookup(state);
         if (hit) buildUnitQuote(state, hit);
@@ -682,6 +719,28 @@ export function createBotWorker(config) {
       await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
       state.transcript.push(`Bot: ${notice}`);
       state.extras.shortTermNoticeSent = true;
+      state.introduced = true;
+      return;
+    }
+
+    if (
+      state.unitLookupStatus === 'not_found'
+      && state.unitNumber
+      && isPostponedMoveIn(
+        state.routingMoveInDate || state.savedMoveInDate,
+        live.postponedFromDate,
+      )
+      && !state.extras?.unitMissFarNoticeSent
+    ) {
+      const lang = state.language || detectLang(text);
+      const postponed = await clientNotice('postponed', lang);
+      const prefix = lang === 'ru'
+        ? `Юнит ${state.unitNumber} сейчас недоступен. `
+        : `Unit ${state.unitNumber} is currently unavailable. `;
+      const notice = `${prefix}${postponed}`;
+      await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
+      state.transcript.push(`Bot: ${notice}`);
+      state.extras.unitMissFarNoticeSent = true;
       state.introduced = true;
       return;
     }
@@ -856,9 +915,34 @@ export function createBotWorker(config) {
     instructionParts.push(`Dialog state JSON: ${JSON.stringify(dialogStateJson)}`);
     pushAnalysis(runtime.analysis, 'parameters', 'Parameters', 0, dialogStateJson);
     if (state.unitNumber) {
-      instructionParts.push(
-        `Pending unit from earlier robot/request: ${state.unitNumber} (lookup=${state.unitLookupStatus || 'unknown'}). If lookup is found — sell that unit (do not ask apartment type when type is already known). Only say booked when lookup/tool returns not_found. Call get_apartment_by_unit_number if you need a fresh tool payload; facts below already come from catalog.`,
-      );
+      if (state.unitLookupStatus === 'not_found') {
+        const known = [];
+        if (Number(state.budget) > 0) known.push(`budget=${state.budget}`);
+        if (Number(state.period) > 0) known.push(`period=${state.period}`);
+        if (state.routingMoveInDate || state.savedMoveInDate) {
+          known.push(`move_in=${state.routingMoveInDate || state.savedMoveInDate}`);
+        }
+        const farMoveIn = isPostponedMoveIn(
+          state.routingMoveInDate || state.savedMoveInDate,
+          state.extras?.postponedFromDate,
+        );
+        if (farMoveIn) {
+          instructionParts.push(
+            `Unit ${state.unitNumber} lookup=not_found and move-in is after postponed threshold. Do not activate postponed/sharing. Tell unit unavailable; booking opens only 2–3 weeks before move-in; ask if they can move earlier OR share catalogUrl. Do not ask budget/type flex.`,
+          );
+        } else {
+          instructionParts.push(
+            `Unit ${state.unitNumber} lookup=not_found (unavailable/booked). Do not activate postponed/sharing. Tell briefly it is unavailable;`
+            + (known.length
+              ? ` then search_apartments with known filters (${known.join(', ')}) and send alternative links. Do not re-ask known fields or abstract budget/type flex.`
+              : ' ask only a missing qualify field, then search_apartments for alternatives.'),
+          );
+        }
+      } else {
+        instructionParts.push(
+          `Pending unit from earlier robot/request: ${state.unitNumber} (lookup=${state.unitLookupStatus || 'unknown'}). If lookup is found — sell that unit (do not ask apartment type when type is already known). Only say booked when lookup/tool returns not_found. Call get_apartment_by_unit_number if you need a fresh tool payload; facts below already come from catalog.`,
+        );
+      }
     }
     const prior = state.transcript.slice(0, -1).slice(-16);
     if (prior.length) {
@@ -883,7 +967,19 @@ export function createBotWorker(config) {
     }
     if (searchFiltersReady(state) && !(Number(state.searchAttempts) > 0)) {
       instructionParts.push(
-        'Search filters are ready in Dialog state (budget+period). Area is optional. You MUST call search_apartments this turn before saying there are no options or handing off.',
+        'Search filters are ready in Dialog state (budget+period'
+        + `${state.apartmentType || (state.types || []).length ? '+type' : '+unit alternatives'}`
+        + '). Area is optional. You MUST call search_apartments this turn before saying there are no options or handing off.',
+      );
+    } else if (
+      Number(state.budget) > 0
+      && Number(state.period) > 0
+      && !(state.apartmentType || (Array.isArray(state.types) && state.types.length))
+      && !state.unitNumber
+      && !(Number(state.searchAttempts) > 0)
+    ) {
+      instructionParts.push(
+        'Budget+period are known but apartment type is missing. Ask type once (ask_type / private vs room / studio/1br/…); do not call search_apartments until type is set.',
       );
     }
     const knownBits = [];
@@ -892,11 +988,22 @@ export function createBotWorker(config) {
     if (state.routingMoveInDate || state.savedMoveInDate) {
       knownBits.push(`move_in=${state.routingMoveInDate || state.savedMoveInDate}`);
     }
+    if (state.apartmentType || (Array.isArray(state.types) && state.types.length)) {
+      knownBits.push(`type=${state.apartmentType || state.types.join(',')}`);
+    }
+    if (Array.isArray(state.area) && state.area.length) {
+      knownBits.push(`area=${state.area.join(',')}`);
+    }
+    if (state.residents) knownBits.push(`residents=${state.residents}`);
+    if (state.unitNumber) knownBits.push(`unit=${state.unitNumber}`);
     if (knownBits.length) {
       instructionParts.push(
-        `Already known (do NOT re-ask): ${knownBits.join(', ')}. Ask only missing fields or act (search/quote).`,
+        `HARD RULE — already known (NEVER re-ask, not even “confirm”): ${knownBits.join(', ')}. Ask only a missing field, or search/quote/leave. Empty safety also uses nextMissingQualifyNoticeKey.`,
       );
     }
+    instructionParts.push(
+      'HARD RULE — noisy / typo / informal client text is not a missing field. If move-in, period, type, or budget are clear enough, call set_move_in_date / search_apartments / qualify_lead with normalized args this turn; do not re-ask. Re-ask only when genuinely ambiguous. Never invent a date or number when fully unclear.',
+    );
     if (state.activeScenario === 'out_of_budget' || state.category === 'out_of_budget') {
       instructionParts.push(
         'Out of budget: quote min+gap via get_min_price; ladder budget → date → type down to studio; every search option needs a link; do not leave_chat before studio step unless client asks for a human.',
@@ -1121,6 +1228,7 @@ export function createBotWorker(config) {
       const lang = state.language || detectLang(text);
       let notice = '';
       let safetyTag = 'empty_reply_safety';
+      let reaskKey = null;
       if (state.extras?.tenantIssue) {
         notice = await clientNotice('tenant', lang);
         runtime.pendingHandoff = { mode: 'A', reason: 'tenant_issue' };
@@ -1150,35 +1258,38 @@ export function createBotWorker(config) {
           safetyTag = 'unit_period_empty_reply_safety';
         } else if (!(Number(state.period) > 0) || !(state.routingMoveInDate || state.savedMoveInDate)) {
           if (!(state.routingMoveInDate || state.savedMoveInDate)) {
+            reaskKey = 'ask_move_in';
             notice = await clientNotice('ask_move_in', lang);
           } else {
+            reaskKey = 'ask_period';
             notice = await clientNotice('ask_period', lang);
           }
           safetyTag = 'unit_empty_reply_safety';
         } else if (quote?.priceForPeriod != null) {
           const cur = quote.currency || state.extras?.currency || '';
+          const link = String(quote.link || '').trim();
           notice = await clientNotice('unit_quote', lang, {
             unit: state.unitNumber,
             availableFrom: quote.availableFrom || (lang === 'ru' ? 'уточняется' : 'TBC'),
             period: state.period,
             price: quote.priceForPeriod,
             currencySuffix: cur ? ` ${cur}` : '',
+            link,
+            linkLine: link ? (lang === 'ru' ? ` Ссылка: ${link}` : ` Link: ${link}`) : '',
           });
           safetyTag = 'unit_quote_empty_reply_safety';
         } else {
-          notice = await clientNotice('unit_next', lang, { unit: state.unitNumber });
+          const link = String(quote?.link || state.shownLinks?.[0] || '').trim();
+          notice = await clientNotice('unit_next', lang, {
+            unit: state.unitNumber,
+            link,
+            linkLine: link ? (lang === 'ru' ? ` ${link}.` : ` ${link}.`) : '',
+          });
           safetyTag = 'unit_empty_reply_safety';
         }
       } else if (handoffSearchGate(state)) {
-        if (!state.routingMoveInDate && !state.savedMoveInDate) {
-          notice = await clientNotice('ask_move_in', lang);
-        } else if (!(Number(state.period) > 0)) {
-          notice = await clientNotice('ask_period', lang);
-        } else if (!state.budget) {
-          notice = await clientNotice('ask_budget', lang);
-        } else {
-          notice = await clientNotice('ask_adjust', lang);
-        }
+        reaskKey = nextMissingQualifyNoticeKey(state);
+        notice = await clientNotice(reaskKey, lang);
         safetyTag = 'search_gate_empty_reply_safety';
       } else if (!state.introduced) {
         notice = await clientNotice('greeting', lang);
@@ -1186,7 +1297,8 @@ export function createBotWorker(config) {
       } else {
         const emptyGate = assertHandoffAllowed(state, 'empty_reply');
         if (emptyGate) {
-          notice = await clientNotice('ask_continue', lang);
+          reaskKey = nextMissingQualifyNoticeKey(state);
+          notice = await clientNotice(reaskKey, lang);
           safetyTag = `empty_reply_blocked:${emptyGate.error}`;
         } else {
           runtime.pendingHandoff = { mode: 'A', reason: 'empty_reply' };
@@ -1194,6 +1306,8 @@ export function createBotWorker(config) {
           safetyTag = 'empty_reply_handoff';
         }
       }
+      runtime.reaskKey = reaskKey;
+      runtime.safetyTag = safetyTag;
       await deliver(dialogId, state, {
         message: notice,
         keyboard: await operatorKeyboard(),
@@ -1217,10 +1331,15 @@ export function createBotWorker(config) {
       category: state.category,
       scenario: state.activeScenario,
       tools: runtime.toolTrace.slice(-12),
+      tools_called: runtime.toolTrace.map((row) => row?.name).filter(Boolean).slice(-12),
       thinking: runtime.thinking.slice(-3),
       analysis: runtime.analysis.slice(-40),
       searchedThisTurn: runtime.searchedThisTurn,
       unitNumber: state.unitNumber,
+      slots_after_hydrate: state.extras?.slotsAfterHydrate || null,
+      slots_end: slotsSnapshot(state),
+      safety_tag: runtime.safetyTag || null,
+      reask_key: runtime.reaskKey || null,
       filters: {
         budget: state.budget,
         period: state.period,

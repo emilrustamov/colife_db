@@ -14,6 +14,9 @@ import {
   activateScenario,
   blockApartmentCatalogTools,
   isCatalogRoomType,
+  isCatalogUnitConfirmed,
+  isPostponedMoveIn,
+  isUnitInFocus,
   loadScenarioNames,
   resolveApartmentType,
   roomsFromCatalogType,
@@ -151,7 +154,7 @@ export function applyCatalogUnitToState(state, found) {
 
 /**
  * Resolve catalog unit into state when number is known but lookup not done yet.
- * Does not mark not_found on miss (catalog may still be warming).
+ * Marks not_found only when catalog is already loaded and the unit is absent.
  *
  * @param {import('./state.js').DialogState} state
  * @returns {object|null}
@@ -163,8 +166,14 @@ export function ensureUnitCatalogLookup(state) {
     if (state.unitLookupStatus !== 'found') return null;
     return findByUnitNumber(unit, loadApartments(catalogPortalId(state)));
   }
-  const found = findByUnitNumber(unit, loadApartments(catalogPortalId(state)));
-  if (!found) return null;
+  const apartments = loadApartments(catalogPortalId(state));
+  const found = findByUnitNumber(unit, apartments);
+  if (!found) {
+    if (Array.isArray(apartments) && apartments.length > 0) {
+      state.unitLookupStatus = 'not_found';
+    }
+    return null;
+  }
   return applyCatalogUnitToState(state, found);
 }
 
@@ -228,7 +237,7 @@ const TERMINAL_HANDOFF_OK = new Set([
  * @returns {boolean}
  */
 export function searchFiltersReady(state) {
-  if (state.unitLookupStatus === 'found' && state.unitNumber) return false;
+  if (isCatalogUnitConfirmed(state)) return false;
   const scenario = state.activeScenario || '';
   const category = state.category || '';
   if (TERMINAL_HANDOFF_OK.has(scenario) || TERMINAL_HANDOFF_OK.has(category)) return false;
@@ -236,6 +245,9 @@ export function searchFiltersReady(state) {
   if (blockApartmentCatalogTools(state)) return false;
   if (!(Number(state.budget) > 0)) return false;
   if (!(Number(state.period) > 0)) return false;
+  const hasType = Boolean(state.apartmentType)
+    || (Array.isArray(state.types) && state.types.length > 0);
+  if (!hasType && !isUnitInFocus(state)) return false;
   return true;
 }
 
@@ -262,7 +274,7 @@ function lastUserUtterance(state) {
  * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
  */
 export function assertHandoffAllowed(state, leaveReason = null, runtime = null) {
-  if (state.unitLookupStatus === 'found' && state.unitNumber) {
+  if (isCatalogUnitConfirmed(state)) {
     const hit = ensureUnitCatalogLookup(state);
     if (hit) buildUnitQuote(state, hit);
   }
@@ -315,8 +327,7 @@ export function handoffSearchGate(state, leaveReason = null) {
     };
   }
   if (state.extras?.catalogEmpty) return null;
-  // Selling a confirmed catalog unit: link shown ≠ end of dialog. Leave only if client asked for a human.
-  if (state.unitLookupStatus === 'found' && state.unitNumber) {
+  if (isCatalogUnitConfirmed(state)) {
     if (wantsOperator(lastUser) || wantsBookingHandoff(lastUser)) return null;
     return {
       ok: false,
@@ -431,6 +442,12 @@ export async function executeTool(state, name, args, runtime) {
       if ((state.types || []).some((t) => Number(t) === 0)) {
         state.extras.oobStudioOffered = true;
       }
+      const moveIn = state.routingMoveInDate || state.savedMoveInDate;
+      if (isPostponedMoveIn(moveIn, state.extras?.postponedFromDate)) {
+        result.agentInstruction = state.unitLookupStatus === 'not_found' && state.unitNumber
+          ? `Unit ${state.unitNumber} unavailable and move-in is after postponed threshold. Do not ask budget flex. Tell unit unavailable; booking opens 2–3 weeks before move-in; ask if they can move earlier or share catalogUrl. Do not activate postponed.`
+          : 'Move-in is after postponed threshold — search for that date is empty. Ask if they can move earlier (before postponed_from_date) or share catalog for browsing. Do not lead with budget flex.';
+      }
     }
     return result;
   }
@@ -458,7 +475,26 @@ export async function executeTool(state, name, args, runtime) {
     const unit = String(a.unitNumber || '').trim();
     state.unitNumber = unit || state.unitNumber;
     const found = applyCatalogUnitToState(state, findByUnitNumber(unit, loadApartments(portalId)));
-    if (!found) return { error: 'not_found' };
+    if (!found) {
+      const known = [];
+      if (Number(state.budget) > 0) known.push(`budget=${state.budget}`);
+      if (Number(state.period) > 0) known.push(`period=${state.period}`);
+      if (state.routingMoveInDate || state.savedMoveInDate) {
+        known.push(`move_in=${state.routingMoveInDate || state.savedMoveInDate}`);
+      }
+      if (Array.isArray(state.types) && state.types.length) known.push(`types=${state.types.join(',')}`);
+      return {
+        error: 'not_found',
+        unitNumber: state.unitNumber,
+        agentInstruction: [
+          `Unit ${state.unitNumber || unit} is unavailable/booked.`,
+          'Do not activate postponed/sharing.',
+          known.length
+            ? `Known filters (${known.join(', ')}): call search_apartments now for alternatives with those filters; do not re-ask known fields or abstract budget/type flex.`
+            : 'Ask only a missing qualify field, then search_apartments for alternatives.',
+        ].join(' '),
+      };
+    }
     if (a.period != null && Number(a.period) > 0) state.period = Number(a.period);
     const quote = buildUnitQuote(state, found);
     const currency = quote.currency || '';
@@ -543,7 +579,6 @@ export async function executeTool(state, name, args, runtime) {
 
   if (name === 'qualify_lead') {
     const category = String(a.category || '');
-    const unitInFocus = state.unitLookupStatus === 'found' && Boolean(state.unitNumber);
     if (state.extras?.tenantIssue && category !== 'non_target') {
       return {
         ok: false,
@@ -557,15 +592,16 @@ export async function executeTool(state, name, args, runtime) {
       state.types = a.types.map(Number);
     }
     if (
-      unitInFocus
+      isUnitInFocus(state)
       && (category === 'sharing' || category === 'private_apartment' || category === 'postponed')
     ) {
       return {
         ok: false,
         error: 'unit_in_focus',
         category: state.category,
-        agentInstruction:
-          'Catalog unit already confirmed. Keep selling that unit with availableFrom + full priceVariants; do not re-qualify into sharing/private_apartment/postponed.',
+        agentInstruction: isCatalogUnitConfirmed(state)
+          ? 'Catalog unit already confirmed. Keep selling that unit with availableFrom + full priceVariants; do not re-qualify into sharing/private_apartment/postponed.'
+          : `Unit ${state.unitNumber} is in focus (lookup=${state.unitLookupStatus || 'pending'}). Do not switch to sharing/private_apartment/postponed. If not_found — search_apartments with known budget/period/move-in for alternatives.`,
       };
     }
     if (category === 'sharing' && isCatalogRoomType(state)) {
@@ -593,7 +629,7 @@ export async function executeTool(state, name, args, runtime) {
     if (a.period != null) state.period = Number(a.period);
     if (Array.isArray(a.area)) state.area = a.area.map(String);
     if (!state.apartmentType) state.apartmentType = resolveApartmentType(state);
-    if (state.unitLookupStatus === 'found' && state.unitNumber) {
+    if (isCatalogUnitConfirmed(state)) {
       const hit = ensureUnitCatalogLookup(state);
       if (hit) buildUnitQuote(state, hit);
     }
@@ -625,16 +661,16 @@ export async function executeTool(state, name, args, runtime) {
       : (botDbId ? await loadScenarioNames(botDbId) : null);
     const next = String(a.scenario || a.name || '');
     if (
-      state.unitLookupStatus === 'found'
-      && state.unitNumber
+      isUnitInFocus(state)
       && (next === 'sharing' || next === 'private_apartment' || next === 'postponed')
     ) {
       return {
         ok: false,
         activeScenario: state.activeScenario,
         error: 'unit_in_focus',
-        agentInstruction:
-          'A catalog unit is already confirmed. Stay on that unit: sell it with availableFrom + priceVariants. Do not switch to sharing/private_apartment/postponed.',
+        agentInstruction: isCatalogUnitConfirmed(state)
+          ? 'A catalog unit is already confirmed. Stay on that unit: sell it with availableFrom + priceVariants. Do not switch to sharing/private_apartment/postponed.'
+          : `Unit ${state.unitNumber} is in focus. Do not activate sharing/private_apartment/postponed. If lookup not_found — search_apartments with known filters for alternatives.`,
       };
     }
     if (next === 'sharing' && isCatalogRoomType(state)) {
@@ -697,7 +733,7 @@ export async function executeTool(state, name, args, runtime) {
         }
         state.savedMoveInDate = normalized;
         state.routingMoveInDate = normalized;
-        if (state.unitLookupStatus === 'found' && state.unitNumber) {
+        if (isCatalogUnitConfirmed(state)) {
           const hit = ensureUnitCatalogLookup(state);
           if (hit) buildUnitQuote(state, hit);
         }
@@ -718,7 +754,7 @@ export async function executeTool(state, name, args, runtime) {
     }
     state.savedMoveInDate = normalizedMoveIn;
     state.routingMoveInDate = normalizedMoveIn;
-    if (state.unitLookupStatus === 'found' && state.unitNumber) {
+    if (isCatalogUnitConfirmed(state)) {
       const hit = ensureUnitCatalogLookup(state);
       if (hit) buildUnitQuote(state, hit);
     }
@@ -755,7 +791,7 @@ export async function executeTool(state, name, args, runtime) {
       state.savedMoveInDate = state.routingMoveInDate;
     }
 
-    if (state.unitLookupStatus === 'found' && state.unitNumber) {
+    if (isCatalogUnitConfirmed(state)) {
       const hit = ensureUnitCatalogLookup(state);
       if (hit) buildUnitQuote(state, hit);
     }

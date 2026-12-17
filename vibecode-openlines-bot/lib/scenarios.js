@@ -32,6 +32,29 @@ export const ROUTES = {
 export const SCENARIO_NAMES = Object.keys(ROUTES);
 
 /**
+ * Unit mentioned or confirmed — blocks postponed/sharing/private auto-routes.
+ *
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {boolean}
+ */
+export function isUnitInFocus(state) {
+  if (!state) return false;
+  if (state.unitLookupStatus === 'found') return true;
+  return Boolean(String(state.unitNumber || '').trim());
+}
+
+/**
+ * Catalog hit confirmed — sell/quote/leave gates for that unit.
+ *
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {boolean}
+ */
+export function isCatalogUnitConfirmed(state) {
+  if (!state) return false;
+  return state.unitLookupStatus === 'found' && Boolean(String(state.unitNumber || '').trim());
+}
+
+/**
  * @param {string|null|undefined} name
  * @returns {boolean}
  */
@@ -404,8 +427,7 @@ export function hydrateStateFromText(state, text, opts = {}) {
   }
   const extractedUnit = extractUnitNumber(text);
   if (extractedUnit && !state.unitNumber) state.unitNumber = extractedUnit;
-  const unitHint = extractedUnit || state.unitNumber || null;
-  const unitInFocus = Boolean(unitHint) || state.unitLookupStatus === 'found';
+  const unitInFocus = isUnitInFocus(state);
 
   if (looksLikeRoomRequest(text) && !unitInFocus) {
     const canShare = !state.activeScenario
@@ -448,7 +470,7 @@ export function hydrateStateFromText(state, text, opts = {}) {
       if (canReplaceCategory(state.category, 'non_target')) state.category = 'non_target';
     } else if (
       isPostponedMoveIn(state.routingMoveInDate, postponedFrom)
-      && state.unitLookupStatus !== 'found'
+      && !unitInFocus
     ) {
       route('postponed');
       if (canReplaceCategory(state.category, 'postponed')) state.category = 'postponed';

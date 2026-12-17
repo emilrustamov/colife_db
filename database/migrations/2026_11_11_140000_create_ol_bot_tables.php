@@ -2,8 +2,6 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -94,59 +92,6 @@ return new class extends Migration
                 $table->timestamp('created_at')->nullable();
                 $table->index(['chat_id', 'created_at']);
             });
-        }
-
-        $this->seedTemplatesFromKb();
-    }
-
-    /**
-     * Seed active template versions from vibecode kb files.
-     */
-    private function seedTemplatesFromKb(): void
-    {
-        if (DB::table('ol_bot_template_versions')->exists()) {
-            return;
-        }
-
-        $kb = base_path('vibecode-openlines-bot/kb');
-        $items = [
-            ['shared_preamble', 'instruction', 'shared_preamble.md'],
-            ['main', 'instruction', 'main.md'],
-            ['scenario:ejari', 'instruction', 'scenarios/ejari.md'],
-            ['scenario:non_target', 'instruction', 'scenarios/non_target.md'],
-            ['scenario:out_of_budget', 'instruction', 'scenarios/out_of_budget.md'],
-            ['scenario:postponed', 'instruction', 'scenarios/postponed.md'],
-            ['scenario:sharing', 'instruction', 'scenarios/sharing.md'],
-            ['scenario:short_term', 'instruction', 'scenarios/short_term.md'],
-            ['scenario:urgent_move_in', 'instruction', 'scenarios/urgent_move_in.md'],
-            ['skill:robot_message', 'instruction', 'skills/robot_message.md'],
-            ['skill:operator_summary', 'instruction', 'skills/operator_summary.md'],
-            ['search_apartments', 'tool', 'tools/search_apartments.json'],
-            ['get_min_price', 'tool', 'tools/get_min_price.json'],
-            ['get_apartment_by_unit_number', 'tool', 'tools/get_apartment_by_unit_number.json'],
-            ['classify_budget_target', 'tool', 'tools/classify_budget_target.json'],
-            ['qualify_lead', 'tool', 'tools/qualify_lead.json'],
-            ['leave_chat', 'tool', 'tools/leave_chat.json'],
-            ['set_wikibot_in_chat_status', 'tool', 'tools/set_wikibot_in_chat_status.json'],
-            ['set_move_in_date', 'tool', 'tools/set_move_in_date.json'],
-        ];
-
-        $now = now();
-        foreach ($items as [$key, $kind, $rel]) {
-            $path = $kb.'/'.$rel;
-            if (! File::exists($path)) {
-                continue;
-            }
-            DB::table('ol_bot_template_versions')->insert([
-                'template_key' => $key,
-                'kind' => $kind,
-                'body' => File::get($path),
-                'note' => 'seed from kb',
-                'is_active' => 1,
-                'created_by' => null,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
         }
     }
 

@@ -1,6 +1,6 @@
 # client_notices
 Клиентские фразы ранних путей и empty-reply safety (код выбирает секцию, текст правится здесь).
-Плейсхолдеры: {catalogUrl} {unit} {availableFrom} {maxMoveInSuffix} {period} {price} {currencySuffix} {postponedFromDate}
+Плейсхолдеры: {catalogUrl} {unit} {availableFrom} {maxMoveInSuffix} {period} {price} {currencySuffix} {postponedFromDate} {link} {linkLine}
 
 ## greeting
 ### ru
@@ -70,6 +70,12 @@ Please briefly describe what is in the attachment or what rental question you ha
 ### en
 When would you like to check in?
 
+## ask_type
+### ru
+Какой тип жилья рассматриваете: студия, 1–3 спальни или Single/Ensuite?
+### en
+What type are you looking for: studio, 1–3 bedroom, or Single/Ensuite?
+
 ## ask_budget
 ### ru
 Какой у вас бюджет в месяц?
@@ -96,9 +102,15 @@ Please adjust budget or stay length — and I will find options.
 
 ## ask_continue
 ### ru
-Продолжим подбор: когда хотите заехать?
+Продолжаю по уже известным параметрам. Если нужно что-то изменить — напишите только это.
 ### en
-Let’s continue: when would you like to check in?
+Continuing with the details we already have. If something should change, tell me only that.
+
+## continue_known
+### ru
+Продолжаю подбор по уже известным параметрам.
+### en
+Continuing with the details we already have.
 
 ## unit_fit
 ### ru
@@ -114,15 +126,15 @@ Unit {unit} does not offer a {period}-month stay in its price ladder. I can offe
 
 ## unit_quote
 ### ru
-{unit}: доступен с {availableFrom}, за {period} мес. — {price}{currencySuffix}. Хотите забронировать или посмотреть другие варианты?
+{unit}: доступен с {availableFrom}, за {period} мес. — {price}{currencySuffix}.{linkLine} Хотите забронировать или посмотреть другие варианты?
 ### en
-{unit}: available from {availableFrom}, {period} months — {price}{currencySuffix}. Book this or see other options?
+{unit}: available from {availableFrom}, {period} months — {price}{currencySuffix}.{linkLine} Book this or see other options?
 
 ## unit_next
 ### ru
-По объекту {unit}: могу уточнить цену по сроку или подобрать альтернативы. Что предпочитаете?
+По объекту {unit}:{linkLine} могу уточнить цену по сроку или подобрать альтернативы. Что предпочитаете?
 ### en
-For unit {unit}: I can confirm the price for your stay or find alternatives. What do you prefer?
+For unit {unit}:{linkLine} I can confirm the price for your stay or find alternatives. What do you prefer?
 
 ## unit_ask_both
 ### ru

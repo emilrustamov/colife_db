@@ -141,7 +141,20 @@ test('parses bare RU and EN day+month move-in dates', () => {
   assert.ok(extractDaysToCheckin('29 dec') != null);
   assert.ok(extractDaysToCheckin('23 november') != null);
   assert.equal(extractDaysToCheckin('want to move in today'), 0);
+  assert.equal(extractDaysToCheckin('сегодня'), 0);
+  assert.equal(extractDaysToCheckin('завтра'), 1);
+  assert.equal(extractDaysToCheckin('заезд завтра'), 1);
+  assert.equal(extractDaysToCheckin('послезавтра'), 2);
+  assert.equal(extractDaysToCheckin('day after tomorrow'), 2);
+  assert.equal(extractDaysToCheckin('через пару дней'), 2);
+  assert.equal(extractDaysToCheckin('in a few days'), 3);
+  assert.equal(extractDaysToCheckin('сейчас'), 0);
+  assert.equal(extractDaysToCheckin('немедленно'), 0);
+  assert.equal(extractDaysToCheckin('следующую неделю'), 7);
   assert.equal(extractDaysToCheckin('next week'), 7);
+  assert.ok(extractDaysToCheckin('конец месяца') != null);
+  assert.ok(extractDaysToCheckin('начало следующего месяца') != null);
+  assert.ok(extractDaysToCheckin('this weekend') != null);
   assert.equal(extractDaysToCheckin('2-3 month 18000'), undefined);
   assert.equal(extractDaysToCheckin('Need to move immediately'), 0);
   assert.equal(extractDaysToCheckin('Need to move asap'), 0);
@@ -161,6 +174,21 @@ test('parses bare RU and EN day+month move-in dates', () => {
     'Is the flat available for 30 days rent starting from Friday 20 November?',
   );
   assert.equal(nov, expectedDaysUntil(20, 11));
+});
+
+test('parses HKD and dollar budgets', () => {
+  assert.equal(extractSearchArgs('15k HKD').price, 15000);
+  assert.equal(extractSearchArgs('бюджет 10000 hkd').price, 10000);
+  assert.equal(extractSearchArgs('$12000').price, 12000);
+  assert.equal(extractSearchArgs('budget 12000 HKD').price, 12000);
+});
+
+test('noisy speech aliases for move-in type period', () => {
+  assert.equal(extractDaysToCheckin('завтр'), 1);
+  assert.equal(extractDaysToCheckin('заезд завтр'), 1);
+  assert.deepEqual(extractSearchArgs('студияю').types, [0]);
+  assert.deepEqual(extractSearchArgs('сингл').types, [10]);
+  assert.equal(extractSearchArgs('на 3 мес').period, 3);
 });
 
 test('parses budgets with k suffix and after dates', () => {

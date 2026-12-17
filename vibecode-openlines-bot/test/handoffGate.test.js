@@ -122,7 +122,23 @@ test('corporate does not force catalog search filters', () => {
   state.category = 'corporate_accommodation';
   state.budget = 20000;
   state.period = 6;
+  state.types = [0];
   assert.equal(searchFiltersReady(state), false);
+});
+
+test('searchFiltersReady requires type unless unit in focus', () => {
+  const state = createDialogState();
+  state.budget = 15000;
+  state.period = 3;
+  assert.equal(searchFiltersReady(state), false);
+  state.types = [0];
+  assert.equal(searchFiltersReady(state), true);
+  const withUnit = createDialogState();
+  withUnit.budget = 15000;
+  withUnit.period = 3;
+  withUnit.unitNumber = '66.3';
+  withUnit.unitLookupStatus = 'not_found';
+  assert.equal(searchFiltersReady(withUnit), true);
 });
 
 test('two empty searches without client flex still require flex', async () => {

@@ -68,8 +68,15 @@ test('feedback #4 out_of_budget language and fields', () => {
   assert.equal(s.budget, 5000);
 });
 
-test('feedback #5 postponed date not poisoned by unit 7.1', () => {
+test('feedback #5 far date with robot unit stays on unit (not postponed)', () => {
   const s = run([`${robot('7.1')} Yes`, '15 мая 2027']);
+  assert.equal(s.routingMoveInDate, expectedMoveInDdMm(15, 5));
+  assert.equal(s.unitNumber, '7.1');
+  assert.notEqual(s.activeScenario, 'postponed');
+});
+
+test('feedback #5b far date without unit still routes postponed', () => {
+  const s = run(['Hello', '15 мая 2027 for 6 months']);
   assert.equal(s.routingMoveInDate, expectedMoveInDdMm(15, 5));
   assert.equal(s.activeScenario, 'postponed');
 });

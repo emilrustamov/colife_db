@@ -122,10 +122,16 @@ export function parseIsoDate(value) {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   }
-  if (/^(tomorrow|завтра)$/i.test(raw)) {
+  if (/^(tomorrow|завтр\p{L}*)$/iu.test(raw)) {
     const now = new Date();
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     d.setDate(d.getDate() + 1);
+    return d;
+  }
+  if (/^(day\s+after\s+tomorrow|послезавтра)$/i.test(raw)) {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    d.setDate(d.getDate() + 2);
     return d;
   }
   if (/^(next\s+week|следующ\w*\s+недел\w*)$/i.test(raw)) {
@@ -352,23 +358,89 @@ export function extractDaysToCheckin(text) {
   // not accepted as dates (year required for dots; / or - for day/month only).
   const t = String(text || '').replace(/\bunit\s+\d+(?:[./-]\d+[a-zA-Z]?)*/gi, ' ');
   // Same urgency bucket: today / now / asap → 0 days (planning=urgent).
-  if (/\b(today|сегодня|сейчас|immediately|немедленн|asap|urgent|as soon as)\b/i.test(t)) return 0;
-  if (/\b(tomorrow|завтра)\b/i.test(t)) return 1;
-  if (/\b(next\s+week|следующ\w*\s+недел)\b/i.test(t)) return 7;
+  // Unicode boundaries: JS \\b is ASCII-only and misses Cyrillic «сегодня/завтра».
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:today|сегодня|сейчас|immediately|немедленн\p{L}*|asap|urgent|as soon as)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  ) {
+    return 0;
+  }
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:day\s+after\s+tomorrow|послезавтра)(?=[^\p{L}\p{N}]|$)/iu.test(t)
+  ) {
+    return 2;
+  }
+  if (/(?:^|[^\p{L}\p{N}])(?:tomorrow|завтр\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(t)) return 1;
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:next\s+week|следующ\p{L}*\s+недел\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(t)
+  ) {
+    return 7;
+  }
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:this\s+weekend|на\s+выходн\p{L}*|в\s+выходн\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  ) {
+    const now = new Date();
+    const day = now.getDay();
+    const toSat = (6 - day + 7) % 7 || 7;
+    return toSat;
+  }
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:end\s+of\s+(?:the\s+)?month|конец\s+месяца|к\s+концу\s+месяца)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  ) {
+    const now = new Date();
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.max(0, Math.round((end.getTime() - today.getTime()) / 86400000));
+  }
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:beginning\s+of\s+next\s+month|start\s+of\s+next\s+month|начало\s+следующ\p{L}*\s+месяц\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  ) {
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.max(0, Math.round((next.getTime() - today.getTime()) / 86400000));
+  }
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:in\s+a\s+couple\s+of\s+days|a\s+couple\s+of\s+days|через\s+пару\s+дн\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  ) {
+    return 2;
+  }
+  if (
+    /(?:^|[^\p{L}\p{N}])(?:in\s+a\s+few\s+days|a\s+few\s+days|через\s+несколько\s+дн\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  ) {
+    return 3;
+  }
 
   // Bare "N days/weeks" is often stay length ("30 days rent") — only treat as
   // move-in offset when not clearly a rental duration.
   const daysMatch = t.match(
-    /(\d+)\s*(?:day|days|дн(?:я|ей|ень)?|сутки|суток)\b(?!\s*(?:rent|stay|lease|rental|аренд|прожив|найм))/i,
+    /(\d+)\s*(?:day|days|дн(?:я|ей|ень)?|сутки|суток)(?=[^\p{L}\p{N}]|$)(?!\s*(?:rent|stay|lease|rental|аренд|прожив|найм))/iu,
   );
-  if (daysMatch && !/\b(?:for|на)\s+\d+\s*(?:day|days|дн)/i.test(t)) {
+  if (
+    daysMatch
+    && !/(?:^|[^\p{L}\p{N}])(?:for|на)(?=[^\p{L}\p{N}]|$)\s*\d+\s*(?:day|days|дн)/iu.test(t)
+  ) {
     return Number.parseInt(daysMatch[1], 10);
   }
 
   const weeksMatch = t.match(
-    /(\d+)\s*(?:week|weeks|недел)\b(?!\s*(?:rent|stay|lease|rental|аренд|прожив))/i,
+    /(\d+)\s*(?:week|weeks|недел\p{L}*)(?=[^\p{L}\p{N}]|$)(?!\s*(?:rent|stay|lease|rental|аренд|прожив))/iu,
   );
-  if (weeksMatch && !/\b(?:for|на)\s+\d+\s*(?:week|weeks|недел)/i.test(t)) {
+  if (
+    weeksMatch
+    && !/(?:^|[^\p{L}\p{N}])(?:for|на)(?=[^\p{L}\p{N}]|$)\s*\d+\s*(?:week|weeks|недел)/iu.test(t)
+  ) {
     return Number.parseInt(weeksMatch[1], 10) * 7;
   }
 
@@ -561,8 +633,8 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
 
   /** @type {number[]} */
   const types = [];
-  if (/\bensuite(?:\s+room)?\b/i.test(t)) types.push(11);
-  if (/\bsingle\s+room\b/i.test(t)) types.push(10);
+  if (/\bensuite(?:\s+room)?\b|ensuit|ансьют|ансуит/i.test(t)) types.push(11);
+  if (/\bsingle(?:\s+room)?\b|сингл/i.test(t)) types.push(10);
   if (/\bstudio\b|студи/i.test(t)) types.push(0);
   if (/\b2\s*-?\s*br\b|\b2\s*bedroom\b|2[- ]?комнат|двухкомнат/i.test(t)) types.push(2);
   if (/\b1\s*-?\s*br\b|\b1\s*bedroom\b|1[- ]?комнат|однокомнат/i.test(t)) types.push(1);
@@ -595,14 +667,14 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
       }
     }
     if (price == null) {
-      // Prefer amounts marked as money; skip bare day numbers like "22 nov".
       const moneyRe =
-        /(\d{1,3}(?:[\s,]?\d{3})+|\d{4,6}|\d+)\s*(?:aed|дирхам|дерхам|дирхем|бюджет|budget|max|under|до)?/gi;
+        /(?:(?:hkd|aed|hk\$|\$)\s*)?(\d{1,3}(?:[\s,]?\d{3})+|\d{4,6}|\d+)\s*(?:hkd|aed|hk\$|\$|дирхам|дерхам|дирхем|доллар|dollar|бюджет|budget|max|under|до)?/gi;
       let m;
       while ((m = moneyRe.exec(t)) != null) {
         const n = Number.parseInt(m[1].replace(/[\s,]/g, ''), 10);
         if (!Number.isFinite(n) || n < 1000) continue;
-        const marked = /aed|дирхам|дерхам|дирхем|бюджет|budget|max|under|до/i.test(m[0]);
+        const marked =
+          /hkd|aed|hk\$|\$|дирхам|дерхам|дирхем|доллар|dollar|бюджет|budget|max|under|до/i.test(m[0]);
         if (marked || n >= 1000) {
           price = n;
           if (marked) break;

@@ -248,6 +248,41 @@ async function runHk() {
     results.push({ name: 'hk_non_target_vacancies', ok });
   }
 
+  {
+    const sessionId = sid('hk9');
+    await reset(BOT, sessionId);
+    console.log('\n== HK 9) Noisy speech slots (typos / HKD) ==');
+    const r = await turn(
+      BOT,
+      sessionId,
+      'нужен студияю, бюджет 15k HKD, на 3 мес, заезд завтр',
+    );
+    console.log(`  reply(${r.sec}s): ${r.reply.slice(0, 280).replace(/\n/g, ' | ')}`);
+    console.log(`  tools: ${r.tools.join(', ') || '—'} scenario=${r.scenario}`);
+    const meta = r.raw?.meta || {};
+    const slots = meta.slots_after_hydrate || meta.slots_end || {};
+    const filters = meta.filters || {};
+    let ok = true;
+    ok = check('has reply', Boolean(r.reply.trim())) && ok;
+    ok = check(
+      'hydrate or end slots have budget',
+      Boolean(slots.budget) || Number(filters.budget) > 0,
+      JSON.stringify({ slots, budget: filters.budget }),
+    ) && ok;
+    ok = check(
+      'hydrate or end slots have period',
+      Boolean(slots.period) || Number(filters.period) > 0,
+      JSON.stringify({ slots, period: filters.period }),
+    ) && ok;
+    ok = check(
+      'does not only re-ask move-in when noisy date present',
+      !(meta.reask_key === 'ask_move_in' && !slots.move_in && !filters.routingMoveInDate),
+      `reask=${meta.reask_key} move_in=${slots.move_in}`,
+    ) && ok;
+    ok = check('meta exposes tools_called or tools', Array.isArray(meta.tools_called) || Array.isArray(meta.tools)) && ok;
+    results.push({ name: 'hk_noisy_speech_slots', ok });
+  }
+
   return results;
 }
 

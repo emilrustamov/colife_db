@@ -36,6 +36,49 @@ test('HK Period label and AE Contract period both normalize', () => {
     editionPeriodLabel({ 'Contract period': '6 months' }, aeSource),
     '6 months',
   );
+  assert.equal(editionPeriodLabel({ price: '10000' }, hkSource), '');
+});
+
+test('editions without Period do not fake three identical 1 month rungs', () => {
+  const product = {
+    uid: 'broken-76',
+    title: 'Broken ladder',
+    sku: '76',
+    url: 'https://colife.hk/x',
+    price: '9520',
+    mark: 'Now',
+    characteristics: [{ title: 'Unit number', value: '76' }],
+    editions: [
+      { price: '9520', sku: '76' },
+      { price: '10320', sku: '76' },
+      { price: '8720', sku: '76' },
+    ],
+  };
+  const item = normalizeCatalogProduct(product, hkSource);
+  assert.deepEqual(item.priceVariants, [{ period: '1 month', price: '9520' }]);
+  assert.equal(getPriceToCheck(convertPriceVariants(item), 1), 9520);
+  assert.equal(getPriceToCheck(convertPriceVariants(item), 5), null);
+});
+
+test('duplicate Period bands keep the lower price', () => {
+  const product = {
+    uid: 'dup',
+    title: 'Dup',
+    sku: '1',
+    url: 'https://colife.hk/x',
+    price: '10000',
+    characteristics: [{ title: 'Unit number', value: '1' }],
+    editions: [
+      { Period: '1-2 months', price: '12000' },
+      { Period: '1-2 months', price: '10000' },
+      { Period: '3-5 months', price: '11000' },
+    ],
+  };
+  const item = normalizeCatalogProduct(product, hkSource);
+  assert.deepEqual(
+    item.priceVariants.map((v) => `${v.period}:${v.price}`),
+    ['1-2 months:10000', '3-5 months:11000'],
+  );
 });
 
 test('promo mark NEW is not availability; date mark wins over characteristics', () => {
@@ -102,12 +145,17 @@ test('ensureUnitCatalogLookup resolves unit before routing; searchFiltersReady',
   const searchState = createDialogState();
   searchState.budget = 12000;
   searchState.period = 3;
+  assert.equal(searchFiltersReady(searchState), false);
+  searchState.types = [10];
   assert.equal(searchFiltersReady(searchState), true);
   searchState.unitLookupStatus = 'found';
   searchState.unitNumber = '72.1';
   assert.equal(searchFiltersReady(searchState), false);
   searchState.unitLookupStatus = null;
   searchState.unitNumber = null;
+  searchState.types = [];
+  searchState.apartmentType = 'room';
   searchState.activeScenario = 'sharing';
+  searchState.category = 'sharing';
   assert.equal(searchFiltersReady(searchState), false);
 });

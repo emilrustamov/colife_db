@@ -118,10 +118,12 @@ export function editionPeriodLabel(edition, source) {
     edition?.['Contract period']
       || edition?.Period
       || edition?.period
+      || edition?.['Stay period']
+      || edition?.['Rental period']
       || '',
   ).trim();
   if (raw) return raw;
-  return source.priceUnit === 'year' ? '12 months' : '1 month';
+  return '';
 }
 
 /**
@@ -130,16 +132,32 @@ export function editionPeriodLabel(edition, source) {
  * @returns {Array<{ period: string, price: string }>}
  */
 function editionPriceVariants(product, source) {
-  const variants = [];
+  /** @type {Map<string, number>} */
+  const byPeriod = new Map();
   for (const ed of product.editions || []) {
     const price = Number.parseFloat(String(ed?.price || '').replace(/\s+/g, ''));
     if (!Number.isFinite(price)) continue;
-    variants.push({
-      period: editionPeriodLabel(ed, source),
-      price: String(Math.round(price)),
-    });
+    const period = editionPeriodLabel(ed, source);
+    if (!period) continue;
+    const rounded = Math.round(price);
+    const prev = byPeriod.get(period);
+    // Same band twice: keep the lower price (no silent climb to a promo rung).
+    if (prev == null || rounded < prev) byPeriod.set(period, rounded);
   }
-  return variants;
+  if (byPeriod.size) {
+    return [...byPeriod.entries()].map(([period, price]) => ({
+      period,
+      price: String(price),
+    }));
+  }
+  const basePrice = Number.parseFloat(String(product.price || '').replace(/\s+/g, ''));
+  if (!Number.isFinite(basePrice)) return [];
+  return [
+    {
+      period: source.priceUnit === 'year' ? '12 months' : '1 month',
+      price: String(Math.round(basePrice)),
+    },
+  ];
 }
 
 /**

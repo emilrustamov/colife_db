@@ -71,6 +71,19 @@ test('activate_scenario blocks sharing when unit is confirmed', async () => {
   assert.equal(result.error, 'unit_in_focus');
 });
 
+test('activate_scenario blocks postponed when unit number present but not found', async () => {
+  const state = createDialogState();
+  state.unitNumber = '66.3';
+  state.unitLookupStatus = 'not_found';
+  state.extras.allowedScenarios = ['sharing', 'private_apartment', 'postponed'];
+  const result = await executeTool(state, 'activate_scenario', { scenario: 'postponed' }, {
+    pendingAnswers: [],
+    pendingHandoff: null,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'unit_in_focus');
+});
+
 test('weekly stay maps to 1-14 days', () => {
   assert.equal(stayDurationFromPeriod(0.5), '1-14_days');
   assert.equal(stayDurationFromPeriod(0.75), '15-29_days');
@@ -195,6 +208,19 @@ test('unit in catalog blocks postponed auto-route on same turn', () => {
   state.period = 5;
   const quote = buildUnitQuote(state, ensureUnitCatalogLookup(state));
   assert.equal(quote.priceForPeriod, 10320);
+});
+
+test('unit number in text blocks postponed even when catalog miss', () => {
+  setApartmentsCache([], 2);
+  const state = createDialogState();
+  state.extras.portalId = 2;
+  state.extras.postponedFromDate = '2027-04-01';
+  hydrateStateFromText(state, 'I want unit 66.3 from 15 May 2027 for 5 months', {
+    postponedFromDate: '2027-04-01',
+  });
+  assert.equal(state.unitNumber, '66.3');
+  assert.notEqual(state.unitLookupStatus, 'found');
+  assert.notEqual(state.activeScenario, 'postponed');
 });
 
 test('vacancies and cooperation route to non_target in hydrate', () => {

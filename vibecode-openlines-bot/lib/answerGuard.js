@@ -1,4 +1,5 @@
 import { wantsOperator } from './reply.js';
+import { isCatalogUnitConfirmed } from './scenarios.js';
 import { apartmentTypeFromRooms } from './types.js';
 
 const PLURAL_OPTIONS_RE =
@@ -28,17 +29,37 @@ const REASK_PATTERNS = [
   {
     field: 'period',
     has: (s) => Number(s.period) > 0,
-    re: /how long|how many months|на какой срок|на сколько\s+(?:месяц|мес)|срок аренд|how long (are you|do you).*(stay|rent)|duration of (your )?stay/i,
+    re: /how long|how many months|на какой срок|на сколько\s+(?:месяц|мес)|срок аренд|how long (are you|do you).*(stay|rent)|duration of (your )?stay|confirm.{0,20}(?:period|stay|срок)|подтверд\w*.{0,20}срок/i,
   },
   {
     field: 'budget',
     has: (s) => Number(s.budget) > 0,
-    re: /what('?s| is) your (monthly )?budget|какой.*бюджет|бюджет в месяц|how much.*(budget|pay|spend)/i,
+    re: /what('?s| is) your (monthly )?budget|какой.*бюджет|бюджет в месяц|how much.*(budget|pay|spend)|confirm.{0,20}budget|подтверд\w*.{0,20}бюджет|increase your budget|raise (your )?budget|увелич\w*\s+бюджет/i,
   },
   {
     field: 'move_in',
     has: (s) => Boolean(s.routingMoveInDate || s.savedMoveInDate || s.extras?.days_to_checkin != null),
-    re: /when (would you|do you|are you).*(check in|move in)|когда.*(заезд|заехать|переезд)|move-?in date|дата заезда/i,
+    re: /when (would you|do you|are you).*(check in|move in)|когда.*(заезд|заехать|переезд)|move-?in date|дата заезда|confirm.{0,24}(?:move-?in|check-?in|date)|подтверд\w*.{0,24}(?:заезд|дат)/i,
+  },
+  {
+    field: 'type',
+    has: (s) => Boolean(s.apartmentType) || (Array.isArray(s.types) && s.types.length > 0),
+    re: /what (?:type|kind) of (?:apartment|flat|unit|housing)|which (?:apartment )?type|studio or|1\s*br or|какой\s+тип|какой\s+вариант\s+жиль|студия или|сколько\s+комнат|1\s*или\s*2\s*спальн|confirm.{0,20}type|подтверд\w*.{0,20}тип/i,
+  },
+  {
+    field: 'residents',
+    has: (s) => Boolean(s.residents),
+    re: /how many (?:people|persons|guests|residents)|who will (?:stay|live)|сколько\s+человек|кто\s+будет\s+прожив|на\s+сколько\s+человек|confirm.{0,20}residents|подтверд\w*.{0,20}(?:жильц|человек)/i,
+  },
+  {
+    field: 'unit',
+    has: (s) => Boolean(s.unitNumber),
+    re: / wh(?:at|ich) unit|unit number|какой\s+(?:номер\s+)?(?:юнит|unit|объект)|номер\s+юнит|which apartment (?:number|code)|confirm.{0,20}unit|подтверд\w*.{0,20}(?:юнит|объект)/i,
+  },
+  {
+    field: 'area',
+    has: (s) => Array.isArray(s.area) && s.area.length > 0,
+    re: /(?:what|which)\s+(?:area|district)|preferred area|какой\s+район|в каком районе|confirm.{0,20}(?:area|district|район)|подтверд\w*.{0,20}район/i,
   },
 ];
 
@@ -157,7 +178,7 @@ export function sharingLeaveGate(state, leaveReason = null) {
  * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
  */
 export function unitFitLeaveGate(state) {
-  if (state.unitLookupStatus !== 'found' || !state.unitNumber) return null;
+  if (!isCatalogUnitConfirmed(state)) return null;
   const quote = state.extras?.unitQuote;
   const hasMoveIn = Boolean(state.routingMoveInDate || state.savedMoveInDate);
   if (!quote) {
@@ -299,6 +320,27 @@ export function detectKnownFieldReask(state, text) {
     if (row.has(state) && row.re.test(t)) return row.field;
   }
   return null;
+}
+
+/**
+ * Next client_notices key for qualification: never re-ask a field already in state.
+ * Priority: move_in → period → type → budget → continue_known (area never asked).
+ *
+ * @param {import('./state.js').DialogState} state
+ * @returns {'ask_move_in'|'ask_period'|'ask_type'|'ask_budget'|'continue_known'}
+ */
+export function nextMissingQualifyNoticeKey(state) {
+  const hasMoveIn = Boolean(
+    state.routingMoveInDate || state.savedMoveInDate || state.extras?.days_to_checkin != null,
+  );
+  if (!hasMoveIn) return 'ask_move_in';
+  if (!(Number(state.period) > 0)) return 'ask_period';
+  const hasType = Boolean(state.apartmentType)
+    || (Array.isArray(state.types) && state.types.length > 0)
+    || isCatalogUnitConfirmed(state);
+  if (!hasType) return 'ask_type';
+  if (!(Number(state.budget) > 0)) return 'ask_budget';
+  return 'continue_known';
 }
 
 /**

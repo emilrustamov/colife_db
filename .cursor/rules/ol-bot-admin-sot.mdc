@@ -1,0 +1,14 @@
+---
+description: OL Bot — источник истины шаблонов это админка (любой бот)
+alwaysApply: true
+---
+
+# OL Bot templates SoT
+
+Для **любого** бота в `ol_bot_bots` (HK, AE, новые):
+
+1. **Main / scenarios / skills / memory / tool schemas** — источник истины = админка (`ol_bot_template_versions`, `is_active=1`).
+2. **Не** заливать тела шаблонов сидером/`--force` и не восстанавливать `database/seeders/data/ol_bot/*`.
+3. Правки текста: UI `/ol-bot/templates/*` или UPDATE/INSERT новой активной версии в БД для нужного `bot_id`.
+4. Сидер `OlBotBotSettingsSeeder` может трогать только settings / пустые scope-tools, **не** `body` шаблонов.
+5. Миграции не должны массово переписывать instruction bodies без явного запроса пользователя.

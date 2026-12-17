@@ -8,7 +8,7 @@
 - Tenant: `portal_id` на bots / apartments / chats / settings / templates / scope_tools; порталы `ae`/`hk`/`tr` в `portals` (+ `site_url`: colife.ae / colife.hk)
 - Templates / scope_tools / settings / chats scoped по `bot_id` (+ `portal_id`)
 - Sales AE (`colife-rentals`, portal `ae`, 43591 / линия 35)
-- Sales HK (`colife-hong-kong`, portal `hk`, 47785 / линия 37): свой Main/scenarios/tools/skills, HKD, `postponed_from_date=2027-04-01`, `kb_dir=kb-hong-kong`, handbook+`field_mapping`+`crm_webhook` в `ol_bot_settings`; сценарии включают `short_term` (минимум 30 дней → Main / отказ → non_target)
+- Sales HK (`colife-hong-kong`, portal `hk`, 47785 / линия 37): свой Main/scenarios/tools/skills в админке, HKD, `postponed_from_date=2027-04-01`, handbook+`field_mapping`+`crm_webhook` в `ol_bot_settings`; сценарии включают `short_term` (минимум 30 дней → Main / отказ → non_target)
 - Settings per bot: `catalog_source` (`colife_ae` / `colife_hk`), `crm_webhook`, `field_mapping` (в т.ч. `currency`), `handbook_crm`, `handbook_areas`, `scenario_keys` / `skill_keys` / `tool_keys`, `postponed_from_date`
 - Новый бот через UI стартует с пустыми шаблонами в БД и явным `portal_code`
 - Admin: `/ol-bot/bots` — регистрация Bitrix BOT_ID + бейдж портала/site_url; switcher на Templates / Analytics / Sandbox
@@ -46,6 +46,7 @@
   - `/ol-bot/templates/tools` / `{name}` — каталог схем функций; create `type=tool` (схема в БД; handler всё ещё в `tools.js`)
   - каталог ключей per bot: `ol_bot_settings.scenario_keys` / `skill_keys` / `tool_keys` (+ merge активных `ol_bot_template_versions`); без setting — дефолты AE
   - привязки tools: `ol_bot_scope_tools` (`POST /ol-bot/templates/scope-tools`)
+  - **SoT инструкций (любой бот) = админка / `ol_bot_template_versions`**. Сидеры и миграции не перезаписывают Main/сценарии/skills/notices; правки прозы — только через UI или UPDATE активной версии в БД.
 - `/ol-bot/analytics` — чаты + weekly + каталог (`ol_bot_apartments`, tab=`catalog`) + квота Alaio (`tab=quota&period=day|week|month`); в карточке чата ссылки на OL (`dialog_id`) и сделку (`deal_id`)
 - Credits в UI: `tokens/1000 · free|paid · $факт · ≈$оценка` (оценка по тарифу `bitrixgpt-5.5-agent`, 1Ꝟ=$1; thinking сейчас free → `$0`)
 - Dialog state в памяти; после рестарта поднимается из `ol_bot_messages` / `ol_bot_chats` (`restoreDialogFromDb`)
@@ -70,7 +71,7 @@
 - Apartments via search tools / `ol_bot_apartments` (без JSON dump на диск)
 - `field_mapping.currency` → `extras.currency` в ответах search/get_apartment
 
-## Admin vs code (два слоя) — HK no-code
+## Admin vs code (два слоя) — любой бот
 
 **Правится в админке (без деплоя кода):**
 - `main` / `scenario:*` / `memory` / `shared_preamble` — шаги и тон для LLM
@@ -87,17 +88,19 @@
 
 Ранние пути без LLM (текст из notices): bare greeting, tenant, short_term, postponed, wantsOperator handoff, attachment ask.
 Новый skill кроме `robot_message` / `operator_summary` / `client_notices` сам не подключится (`runtime_gates` — только описание в админке).
-Сиды HK: `database/seeders/data/ol_bot/hk/*` → `OlBotHkTemplatesSeeder`.
+`OlBotBotSettingsSeeder`: `skill_keys` для всех ботов + HK `scenario_keys` / `catalog_url` / пустые scope-tools; тела шаблонов не трогает.
 
 ## Reliability gates (код, не LLM)
 
 - Unit в тексте → `ensureUnitCatalogLookup` **до** `hydrate`/postponed; факты цены/даты в system (`unitQuote` / `priceForPeriod`)
 - Single/Ensuite (types 10/11) → catalog search; `activate_scenario`/`qualify_lead(sharing)` → `catalog_room_type`
-- Unit found → блок sharing/private/postponed (`unit_in_focus`); `leave_chat` тоже блок, пока клиент не просит оператора (ссылка юнита ≠ конец диалога)
+- Unit in focus (номер в тексте или found) → блок sharing/private/postponed; leave только при confirmed found; not_found + обычная дата → search альтернатив; not_found + дата после postponed threshold → early notice (юнит недоступен + окно брони), без сценария postponed
+- Forced search: budget+period и (type или unit in focus); иначе один `ask_type`
 - Fit: `available <= moveIn <= maxMoveIn` (today+14 / available+14); period только покрытый `priceVariants` band
 - Фильтры ready = budget+period (район не обязателен); forced `search_apartments` после tool-loop (не только plain final)
 - `lib/answerGuard.js`: re-ask известных полей; links после search; N=1 без «several»; oob ladder 3→2→1→studio до leave
 - CRM move-in только через `normalizeMoveInDate` (leave/set_move_in)
+- Шумная речь: Main + runtime HARD RULE → tool normalize; hydrate aliases (HKD/`завтр`/сингл); meta `slots_after_hydrate` / `tools_called` / `reask_key`
 - Вакансии/сотрудничество → early `non_target` в hydrate; язык sticky; RU type labels в tool summarize
 - `handoffSearchGate` + empty_reply safety ask (не handoff в пустоту; не спрашивать area; unit fit/quote safety)
 - Каталог AE/HK: `Period` vs `Contract period`; mark только date-like (в т.ч. месяц); promo `NEW` → characteristics

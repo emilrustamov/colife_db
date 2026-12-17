@@ -5,6 +5,7 @@ import {
   explicitLanguageSwitch,
   guardMakeAnswer,
   isLanguageMismatch,
+  nextMissingQualifyNoticeKey,
   nextOobTypeDown,
   oobApartmentLadderExhausted,
   oobLeaveGate,
@@ -22,6 +23,16 @@ test('nextOobTypeDown walks 3→2→1→studio', () => {
   assert.equal(nextOobTypeDown([10]), null);
 });
 
+test('guardMakeAnswer blocks raise-budget flex when budget known', () => {
+  const state = createDialogState();
+  state.budget = 15000;
+  state.period = 5;
+  assert.equal(
+    detectKnownFieldReask(state, 'Would you like to increase your budget to see more options?'),
+    'budget',
+  );
+});
+
 test('guardMakeAnswer blocks re-ask of known period/budget', () => {
   const state = createDialogState();
   state.period = 5;
@@ -30,9 +41,35 @@ test('guardMakeAnswer blocks re-ask of known period/budget', () => {
   assert.equal(detectKnownFieldReask(state, 'How long are you planning to stay?'), 'period');
   assert.equal(detectKnownFieldReask(state, 'What is your monthly budget?'), 'budget');
   assert.equal(detectKnownFieldReask(state, 'When would you like to check in?'), 'move_in');
+  state.types = [1];
+  state.apartmentType = '1_bedroom';
+  assert.equal(detectKnownFieldReask(state, 'Какой тип жилья вам нужен?'), 'type');
   const blocked = guardMakeAnswer(state, 'How long are you planning to stay?', {});
   assert.equal(blocked.ok, false);
   assert.equal(blocked.error, 'reask_known_field');
+});
+
+test('nextMissingQualifyNoticeKey never re-asks known fields', () => {
+  const state = createDialogState();
+  assert.equal(nextMissingQualifyNoticeKey(state), 'ask_move_in');
+  state.routingMoveInDate = '20-01-2027';
+  assert.equal(nextMissingQualifyNoticeKey(state), 'ask_period');
+  state.period = 3;
+  assert.equal(nextMissingQualifyNoticeKey(state), 'ask_type');
+  state.types = [1];
+  assert.equal(nextMissingQualifyNoticeKey(state), 'ask_budget');
+  state.budget = 15000;
+  assert.equal(nextMissingQualifyNoticeKey(state), 'continue_known');
+});
+
+test('reask blocks residents/unit/area when already known', () => {
+  const state = createDialogState();
+  state.residents = 'couple';
+  state.unitNumber = '72.1';
+  state.area = ['Jordan'];
+  assert.equal(detectKnownFieldReask(state, 'Сколько человек будет проживать?'), 'residents');
+  assert.equal(detectKnownFieldReask(state, 'Какой номер юнита вас интересует?'), 'unit');
+  assert.equal(detectKnownFieldReask(state, 'Какой район вам нужен?'), 'area');
 });
 
 test('guardMakeAnswer requires links after search and fixes plural for N=1', () => {
