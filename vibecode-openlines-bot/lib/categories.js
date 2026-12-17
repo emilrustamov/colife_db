@@ -40,9 +40,21 @@ export function canReplaceCategory(current, next) {
     return true;
   }
   if (next === 'out_of_budget') {
-    return ['student', 'target', 'supertarget', 'private_apartment'].includes(current);
+    return [
+      'student',
+      'target',
+      'supertarget',
+      'private_apartment',
+      'no_information',
+    ].includes(current);
   }
   if (next === 'short_term' && current === 'student') return true;
+  if (
+    current === 'short_term'
+    && ['sharing', 'target', 'private_apartment', 'corporate_accommodation'].includes(next)
+  ) {
+    return true;
+  }
   if (next === 'supertarget' && current === 'student') return true;
   if (next === 'postponed' && (current === 'student' || current === 'target' || current === 'private_apartment')) {
     return true;

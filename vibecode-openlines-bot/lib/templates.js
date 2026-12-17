@@ -1,5 +1,5 @@
-import olBotConfig from '../config/ol-bot.js';
 import { query, getPool } from './db.js';
+import { computePostponedFromDate } from './scenarios.js';
 
 /**
  * @typedef {object} TemplateLoadOpts
@@ -99,9 +99,12 @@ export async function loadToolSchemas(scopeKey = 'main', opts = {}) {
  * @returns {Promise<string>}
  */
 export async function buildSystemInstruction(activeScenario = null, opts = {}) {
-  const postponedFrom = opts.postponedFromDate || olBotConfig.postponedFromDate;
+  const postponedFrom = opts.postponedFromDate || computePostponedFromDate();
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const parts = [
     await loadTemplate('shared_preamble', 'instruction', opts),
+    `TODAY=${today}`,
     `POSTPONED_FROM_DATE=${postponedFrom}`,
     await loadTemplate('main', 'instruction', opts),
   ];

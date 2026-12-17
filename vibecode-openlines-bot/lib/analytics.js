@@ -1,4 +1,6 @@
 import { getPool, query } from './db.js';
+import { detectLangFromTranscript } from './reply.js';
+import { rememberShownCatalogFromText } from './searchApartment.js';
 
 /**
  * @param {object} row
@@ -189,9 +191,19 @@ export async function restoreDialogFromDb(dialogId, chatId, state) {
     }
 
     for (const line of state.transcript) {
-      const urls = String(line).match(/https?:\/\/[^\s)\]]+/g) || [];
-      for (const url of urls) {
-        if (!state.shownLinks.includes(url)) state.shownLinks.push(url);
+      rememberShownCatalogFromText(state, line);
+    }
+
+    if (!state.language) {
+      state.language = detectLangFromTranscript(state.transcript);
+    }
+    if (state.activeScenario === 'short_term' || state.category === 'short_term') {
+      const alreadyAsked = state.transcript.some(
+        (line) => /^Bot: /i.test(String(line))
+          && /(?:минимальн\p{L}*\s+срок|minimum\s+stay|30\s*days|от\s*30)/iu.test(String(line)),
+      );
+      if (alreadyAsked) {
+        state.extras.shortTermNoticeSent = true;
       }
     }
 

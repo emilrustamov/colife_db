@@ -71,13 +71,31 @@ class SandboxController extends Controller
         $data = $request->validate([
             'sessionId' => ['required', 'string', 'max:128'],
             'text' => ['required', 'string', 'max:5000'],
+            'debounce' => ['sometimes', 'boolean'],
         ]);
 
         return $this->proxy($bot->slug, '/sandbox/turn', [
             'bot' => $bot->slug,
             'sessionId' => $data['sessionId'],
             'text' => $data['text'],
+            'debounce' => array_key_exists('debounce', $data) ? (bool) $data['debounce'] : true,
         ]);
+    }
+
+    /**
+     * Pull completed sandbox turns after debounce flush.
+     */
+    public function pull(Request $request): JsonResponse
+    {
+        $bot = OlBotContext::current($request);
+        $data = $request->validate([
+            'sessionId' => ['required', 'string', 'max:128'],
+        ]);
+
+        return $this->proxy($bot->slug, '/sandbox/pull', [
+            'bot' => $bot->slug,
+            'sessionId' => $data['sessionId'],
+        ], 30);
     }
 
     /**
@@ -99,7 +117,7 @@ class SandboxController extends Controller
     /**
      * @param  array<string, mixed>  $payload
      */
-    private function proxy(string $botSlug, string $path, array $payload): JsonResponse
+    private function proxy(string $botSlug, string $path, array $payload, ?int $timeoutSec = null): JsonResponse
     {
         $base = rtrim((string) config('ol_bot.sandbox_url'), '/');
         $token = (string) config('ol_bot.sandbox_token');
@@ -112,7 +130,7 @@ class SandboxController extends Controller
         }
 
         try {
-            $timeout = max(60, (int) config('ol_bot.sandbox_timeout', 600));
+            $timeout = $timeoutSec ?? max(60, (int) config('ol_bot.sandbox_timeout', 600));
             $response = Http::withHeaders([
                 'X-Sandbox-Token' => $token,
                 'Accept' => 'application/json',

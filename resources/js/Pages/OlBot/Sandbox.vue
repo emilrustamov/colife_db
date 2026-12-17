@@ -1,10 +1,11 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import OlBotLayout from './OlBotLayout.vue';
 import BotSwitcher from './components/BotSwitcher.vue';
 import ResponseAnalysisDrawer from './components/ResponseAnalysisDrawer.vue';
 import { useOlBotI18n } from './composables/useOlBotI18n';
 import { buildAnalysisSteps, hasAnalysis } from './utils/analysis';
+import { formatSandboxBodyHtml } from './utils/formatSandboxBody';
 
 const props = defineProps({
     currentBot: { type: Object, default: null },
@@ -18,6 +19,11 @@ const sessionId = ref(`s-${Date.now().toString(36)}`);
 const selectedSessionId = ref('');
 const input = ref('');
 const busy = ref(false);
+const waitingPause = ref(false);
+const flushing = ref(false);
+const pendingCount = ref(0);
+const debounceMs = ref(30000);
+const pauseLeftSec = ref(0);
 const error = ref('');
 /** @type {import('vue').Ref<Array<{ id: string, role: string, body: string, meta?: object|null, response_sec?: number|null }>>} */
 const messages = ref([]);
@@ -28,6 +34,28 @@ const analysisOpen = ref(false);
 const analysisSteps = ref([]);
 const analysisTotalSec = ref(null);
 const inputRef = ref(null);
+/** @type {ReturnType<typeof setInterval>|null} */
+let pullTimer = null;
+/** @type {ReturnType<typeof setInterval>|null} */
+let countdownTimer = null;
+/** @type {number} */
+let pauseDeadlineAt = 0;
+
+const canSend = computed(() => Boolean(input.value.trim()) && Boolean(props.currentBot?.slug) && !busy.value);
+const timerClock = computed(() => {
+    const total = Math.max(0, Number(pauseLeftSec.value) || 0);
+    const mm = String(Math.floor(total / 60)).padStart(2, '0');
+    const ss = String(total % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+});
+const timerCaption = computed(() => {
+    if (!waitingPause.value) return '';
+    if (flushing.value || pauseLeftSec.value <= 0) return t('sandboxThinking');
+    if (pendingCount.value > 1) {
+        return t('sandboxTimerPending').replace('{n}', String(pendingCount.value));
+    }
+    return t('sandboxTimerCaption');
+});
 
 const csrf = computed(() => {
     const el = document.querySelector('meta[name="csrf-token"]');
@@ -119,15 +147,132 @@ async function loadSelectedSession() {
 }
 
 /**
- * Send user text to sandbox proxy.
+ * Stop debounce pull loop and countdown.
+ */
+function stopPull() {
+    if (pullTimer) {
+        clearInterval(pullTimer);
+        pullTimer = null;
+    }
+    if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+    }
+    pauseDeadlineAt = 0;
+    pauseLeftSec.value = 0;
+    flushing.value = false;
+}
+
+/**
+ * Reset visible pause countdown from now (each new client message).
+ *
+ * @param {number} [ms]
+ */
+function resetPauseCountdown(ms) {
+    const wait = Math.max(1000, Number(ms != null ? ms : debounceMs.value) || 30000);
+    pauseDeadlineAt = Date.now() + wait;
+    pauseLeftSec.value = Math.ceil(wait / 1000);
+    flushing.value = false;
+    if (!countdownTimer) {
+        countdownTimer = setInterval(() => {
+            if (!pauseDeadlineAt) {
+                pauseLeftSec.value = 0;
+                return;
+            }
+            const left = Math.max(0, Math.ceil((pauseDeadlineAt - Date.now()) / 1000));
+            pauseLeftSec.value = left;
+            if (left <= 0) {
+                flushing.value = true;
+            }
+        }, 250);
+    }
+}
+
+/**
+ * Append assistant turns from sandbox pull queue.
+ *
+ * @param {Array<object>} turns
+ */
+function appendAssistantTurns(turns) {
+    for (const turn of turns) {
+        messages.value.push({
+            id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            role: 'assistant',
+            body: String(turn?.reply || ''),
+            meta: turn?.meta || null,
+            response_sec: turn?.response_sec ?? null,
+        });
+    }
+}
+
+/**
+ * Poll completed debounce flushes while input stays free for more messages.
+ *
+ * @returns {Promise<void>}
+ */
+async function pullOnce() {
+    if (!props.currentBot?.slug) return;
+    try {
+        const res = await fetch('/ol-bot/sandbox/pull', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrf.value,
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+                sessionId: sessionId.value,
+                bot: props.currentBot.slug,
+            }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.ok === false) return;
+        pendingCount.value = Number(body.pending || 0);
+        flushing.value = Boolean(body.flushing) || (pendingCount.value <= 0 && pauseLeftSec.value <= 0);
+        if (body.debounce_ms != null) debounceMs.value = Number(body.debounce_ms) || debounceMs.value;
+        const turns = Array.isArray(body.turns) ? body.turns : [];
+        if (turns.length) {
+            appendAssistantTurns(turns);
+            selectedSessionId.value = sessionId.value;
+            await refreshSessions();
+        }
+        if (!body.flushing && pendingCount.value <= 0) {
+            waitingPause.value = false;
+            stopPull();
+        } else {
+            waitingPause.value = true;
+            if (pendingCount.value > 0 && pauseLeftSec.value <= 0 && !body.flushing) {
+                resetPauseCountdown(debounceMs.value);
+            }
+        }
+    } catch {
+        // keep polling; transient errors are fine during pause
+    }
+}
+
+/**
+ * Start pull loop after a queued sandbox turn.
+ */
+function ensurePullLoop() {
+    waitingPause.value = true;
+    resetPauseCountdown(debounceMs.value);
+    if (pullTimer) return;
+    pullTimer = setInterval(() => {
+        pullOnce();
+    }, 1000);
+    pullOnce();
+}
+
+/**
+ * Send user text to sandbox proxy (debounce on; multiple messages allowed).
  */
 async function sendTurn() {
     const text = String(input.value || '').trim();
-    if (!text || busy.value || !props.currentBot?.slug) return;
-    busy.value = true;
+    if (!text || !props.currentBot?.slug) return;
     error.value = '';
     const userMsg = {
-        id: `u-${Date.now()}`,
+        id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'user',
         body: text,
         meta: null,
@@ -135,6 +280,7 @@ async function sendTurn() {
     };
     messages.value.push(userMsg);
     input.value = '';
+    focusComposer();
     try {
         const res = await fetch('/ol-bot/sandbox/turn', {
             method: 'POST',
@@ -148,6 +294,7 @@ async function sendTurn() {
                 sessionId: sessionId.value,
                 text,
                 bot: props.currentBot.slug,
+                debounce: true,
             }),
         });
         const body = await res.json().catch(() => ({}));
@@ -166,6 +313,13 @@ async function sendTurn() {
             }
             return;
         }
+        if (body.queued) {
+            pendingCount.value = Number(body.pending || pendingCount.value || 1);
+            if (body.debounce_ms != null) debounceMs.value = Number(body.debounce_ms) || debounceMs.value;
+            ensurePullLoop();
+            resetPauseCountdown(debounceMs.value);
+            return;
+        }
         messages.value.push({
             id: `a-${Date.now()}`,
             role: 'assistant',
@@ -177,9 +331,6 @@ async function sendTurn() {
         await refreshSessions();
     } catch (err) {
         error.value = err instanceof Error ? err.message : String(err);
-    } finally {
-        busy.value = false;
-        focusComposer();
     }
 }
 
@@ -187,6 +338,9 @@ async function sendTurn() {
  * Start a new sandbox dialog (previous sessions stay in history).
  */
 async function resetSession() {
+    stopPull();
+    waitingPause.value = false;
+    pendingCount.value = 0;
     busy.value = true;
     error.value = '';
     try {
@@ -243,6 +397,14 @@ function onKeydown(event) {
 
 onMounted(() => {
     focusComposer();
+});
+
+onBeforeUnmount(() => {
+    stopPull();
+});
+
+onBeforeUnmount(() => {
+    stopPull();
 });
 
 /**
@@ -340,7 +502,10 @@ function bubbleClass(role) {
                                 class="px-3.5 py-2 text-[13px] leading-relaxed sm:text-sm"
                                 :class="bubbleClass(msg.role)"
                             >
-                                <pre class="whitespace-pre-wrap font-sans">{{ msg.body || '—' }}</pre>
+                                <pre
+                                    class="whitespace-pre-wrap font-sans"
+                                    v-html="formatSandboxBodyHtml(msg.body)"
+                                />
                             </div>
                             <div
                                 v-if="msg.role !== 'system' && (msg.response_sec != null || (msg.role === 'assistant' && hasAnalysis(msg.meta)))"
@@ -358,6 +523,20 @@ function bubbleClass(role) {
                     </div>
                 </div>
                 <div class="shrink-0 border-t border-line bg-surface p-3">
+                    <div
+                        v-if="waitingPause"
+                        class="mb-3 flex items-center gap-3 rounded-2xl border border-brand/25 bg-brand/10 px-4 py-3"
+                    >
+                        <div
+                            class="min-w-[5.5rem] text-center font-mono text-3xl font-bold tabular-nums tracking-wider text-brand"
+                        >
+                            {{ flushing || pauseLeftSec <= 0 ? '…' : timerClock }}
+                        </div>
+                        <div class="min-w-0 text-sm">
+                            <div class="font-semibold text-ink">{{ timerCaption }}</div>
+                            <div class="text-xs text-ink-muted">{{ t('sandboxTimerHint') }}</div>
+                        </div>
+                    </div>
                     <p v-if="error" class="mb-2 text-xs text-red-600">{{ error }}</p>
                     <div class="relative">
                         <textarea
@@ -372,9 +551,9 @@ function bubbleClass(role) {
                         <button
                             type="button"
                             class="ui-btn ui-btn-primary absolute right-2 bottom-2"
-                            :disabled="busy || !input.trim()"
+                            :disabled="!canSend"
                             @click="sendTurn"
-                        >{{ busy ? t('sandboxThinking') : t('sandboxSend') }}</button>
+                        >{{ waitingPause ? t('sandboxSendMore') : t('sandboxSend') }}</button>
                     </div>
                 </div>
             </div>
@@ -389,3 +568,22 @@ function bubbleClass(role) {
         />
     </OlBotLayout>
 </template>
+
+<style scoped>
+:deep(.ol-sandbox-link) {
+    color: #2563eb;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    word-break: break-all;
+}
+:deep(.ol-sandbox-link:hover) {
+    color: #1d4ed8;
+}
+.dark :deep(.ol-sandbox-link) {
+    color: #60a5fa;
+}
+.dark :deep(.ol-sandbox-link:hover) {
+    color: #93c5fd;
+}
+</style>

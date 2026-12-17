@@ -5,6 +5,7 @@ import {
   explicitLanguageSwitch,
   guardMakeAnswer,
   isLanguageMismatch,
+  looksLikeOfferReject,
   nextMissingQualifyNoticeKey,
   nextOobTypeDown,
   oobApartmentLadderExhausted,
@@ -21,6 +22,23 @@ test('nextOobTypeDown walks 3→2→1→studio', () => {
   assert.equal(nextOobTypeDown([1]), 0);
   assert.equal(nextOobTypeDown([0]), null);
   assert.equal(nextOobTypeDown([10]), null);
+});
+
+test('looksLikeOfferReject covers short no and not suitable', () => {
+  assert.equal(looksLikeOfferReject('нет'), true);
+  assert.equal(looksLikeOfferReject('No'), true);
+  assert.equal(looksLikeOfferReject('не подходит'), true);
+  assert.equal(looksLikeOfferReject('another option please'), true);
+  assert.equal(looksLikeOfferReject('connect me to operator'), false);
+  assert.equal(looksLikeOfferReject('да'), false);
+});
+
+test('hasOfferRejectReason detects price/area in reject', async () => {
+  const { hasOfferRejectReason } = await import('../lib/reply.js');
+  assert.equal(hasOfferRejectReason('нет'), false);
+  assert.equal(hasOfferRejectReason('нет, дорого'), true);
+  assert.equal(hasOfferRejectReason('не подходит район'), true);
+  assert.equal(hasOfferRejectReason('too expensive'), true);
 });
 
 test('guardMakeAnswer blocks raise-budget flex when budget known', () => {
@@ -49,6 +67,29 @@ test('guardMakeAnswer blocks re-ask of known period/budget', () => {
   assert.equal(blocked.error, 'reask_known_field');
 });
 
+test('guardMakeAnswer blocks catalog offer before budget', () => {
+  const state = createDialogState();
+  state.period = 3;
+  state.types = [0];
+  state.routingMoveInDate = '19-12-2026';
+  const blocked = guardMakeAnswer(
+    state,
+    'Вот подходящий вариант: [url=https://colife.hk/tproduct/1]Studio[/url] за 22900. Подходит?',
+    {},
+  );
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'budget_required_before_offer');
+  state.budget = 25000;
+  assert.equal(
+    guardMakeAnswer(
+      state,
+      'Вот подходящий вариант: [url=https://colife.hk/tproduct/1]Studio[/url] за 22900. Подходит?',
+      { searchedThisTurn: true, lastSearchCount: 1 },
+    ).ok,
+    true,
+  );
+});
+
 test('nextMissingQualifyNoticeKey never re-asks known fields', () => {
   const state = createDialogState();
   assert.equal(nextMissingQualifyNoticeKey(state), 'ask_move_in');
@@ -74,6 +115,7 @@ test('reask blocks residents/unit/area when already known', () => {
 
 test('guardMakeAnswer requires links after search and fixes plural for N=1', () => {
   const state = createDialogState();
+  state.budget = 20000;
   state.shownLinks = ['https://colife.hk/tproduct/1'];
   const noLink = guardMakeAnswer(state, 'Here are several options for you.', {
     searchedThisTurn: true,
@@ -160,6 +202,7 @@ test('short EN reply blocked when language=ru', () => {
 
 test('RU plural options for N=1 uses unicode boundary', () => {
   const state = createDialogState();
+  state.budget = 20000;
   state.shownLinks = ['https://colife.hk/tproduct/1'];
   const fixed = guardMakeAnswer(
     state,
@@ -302,7 +345,40 @@ test('oob make_answer must include budget gap numbers', () => {
 test('language switches only on explicit request', () => {
   assert.equal(explicitLanguageSwitch('english please'), 'en');
   assert.equal(explicitLanguageSwitch('давайте на русском'), 'ru');
+  assert.equal(explicitLanguageSwitch('cantonese please'), 'yue');
+  assert.equal(explicitLanguageSwitch('用中文'), 'yue');
   assert.equal(explicitLanguageSwitch('I need a studio tomorrow for 3 months'), null);
+});
+
+test('detectLang ignores digit-only and restores from transcript', async () => {
+  const { detectLang, detectLangFromTranscript } = await import('../lib/reply.js');
+  assert.equal(detectLang('17000'), null);
+  assert.equal(detectLang('да'), 'ru');
+  assert.equal(detectLang('yes please'), 'en');
+  assert.equal(
+    detectLangFromTranscript([
+      'User: ищу комнату на 2 недели, заезжаю послезавтра',
+      'Bot: Минимальный срок?',
+      'User: 17000',
+    ]),
+    'ru',
+  );
+});
+
+test('period 0.5 still asks stay length after short_term', () => {
+  const state = createDialogState();
+  state.routingMoveInDate = '19-12-2026';
+  state.period = 0.5;
+  assert.equal(nextMissingQualifyNoticeKey(state), 'ask_period');
+  state.period = 1;
+  assert.equal(nextMissingQualifyNoticeKey(state), 'ask_type');
+});
+
+test('cantonese language mismatch and sticky switch', () => {
+  const state = createDialogState();
+  state.language = 'yue';
+  assert.equal(isLanguageMismatch(state, 'Sure, I can help you find an apartment today.'), true);
+  assert.equal(isLanguageMismatch(state, '你好，想搵單位租。'), false);
 });
 
 test('non_target leave requires goodbye', async () => {

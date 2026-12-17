@@ -249,6 +249,8 @@ export function looksLikeGoodbye(text) {
   return GOODBYE_RE.test(String(text || ''));
 }
 
+export { looksLikeOfferReject, hasOfferRejectReason } from './reply.js';
+
 /**
  * Non-target leave requires a goodbye already sent this turn or just before.
  *
@@ -267,13 +269,17 @@ export function nonTargetGoodbyeGate(state, runtime = null) {
     if (line.startsWith('Bot: ') && looksLikeGoodbye(line.slice(5))) return null;
     if (line.startsWith('User: ')) break;
   }
-  const lang = state.language === 'ru' ? 'Russian' : 'English';
+  const lang = state.language === 'ru'
+    ? 'Russian'
+    : state.language === 'yue'
+      ? 'Cantonese'
+      : 'English';
   return {
     ok: false,
     blocked: true,
     error: 'non_target_goodbye_required',
     agentInstruction:
-      `non_target: call make_answer with a polite goodbye in ${lang} first (e.g. «Спасибо за обращение, хорошего дня!» / «Thank you for reaching out — have a great day!»), then leave_chat.`,
+      `non_target: call make_answer with a polite goodbye in ${lang} first (e.g. «Спасибо за обращение, хорошего дня!» / «Thank you for reaching out — have a great day!» / «多謝聯絡，祝你有美好嘅一日！»), then leave_chat.`,
   };
 }
 
@@ -281,7 +287,7 @@ export function nonTargetGoodbyeGate(state, runtime = null) {
  * Explicit client request to switch reply language.
  *
  * @param {string} text
- * @returns {'en'|'ru'|null}
+ * @returns {'en'|'ru'|'yue'|null}
  */
 export function explicitLanguageSwitch(text) {
   const t = String(text || '');
@@ -290,6 +296,13 @@ export function explicitLanguageSwitch(text) {
   }
   if (/(?:на\s+русском|по[- ]?русски|russian\s+please|speak\s+russian|switch to russian)/i.test(t)) {
     return 'ru';
+  }
+  if (
+    /(?:cantonese|in\s+cantonese|speak\s+cantonese|switch to cantonese|广东话|廣東話|粤语|粵語|用中文|繁體中文|中文\s*please)/i.test(
+      t,
+    )
+  ) {
+    return 'yue';
   }
   return null;
 }
@@ -334,7 +347,7 @@ export function nextMissingQualifyNoticeKey(state) {
     state.routingMoveInDate || state.savedMoveInDate || state.extras?.days_to_checkin != null,
   );
   if (!hasMoveIn) return 'ask_move_in';
-  if (!(Number(state.period) > 0)) return 'ask_period';
+  if (!(Number(state.period) >= 1)) return 'ask_period';
   const hasType = Boolean(state.apartmentType)
     || (Array.isArray(state.types) && state.types.length > 0)
     || isCatalogUnitConfirmed(state);
@@ -355,8 +368,10 @@ export function isLanguageMismatch(state, text) {
   const t = String(text || '');
   const cyr = (t.match(/[А-Яа-яЁё]/g) || []).length;
   const lat = (t.match(/[A-Za-z]/g) || []).length;
-  if (lang === 'ru') return cyr < 3 && lat >= 6;
-  if (lang === 'en') return lat < 3 && cyr >= 5;
+  const cjk = (t.match(/[\u3400-\u9FFF\uF900-\uFAFF]/g) || []).length;
+  if (lang === 'ru') return cyr < 3 && (lat >= 6 || cjk >= 4);
+  if (lang === 'yue') return cjk < 2 && (lat >= 8 || cyr >= 5);
+  if (lang === 'en') return lat < 3 && (cyr >= 5 || cjk >= 4);
   return false;
 }
 
@@ -390,7 +405,11 @@ export function guardMakeAnswer(state, text, runtime = null) {
   }
 
   if (isLanguageMismatch(state, t)) {
-    const need = state.language === 'ru' ? 'Russian' : 'English';
+    const need = state.language === 'ru'
+      ? 'Russian'
+      : state.language === 'yue'
+        ? 'Cantonese (Traditional Chinese)'
+        : 'English';
     return {
       ok: false,
       blocked: true,
@@ -447,6 +466,29 @@ export function guardMakeAnswer(state, text, runtime = null) {
       agentInstruction:
         'Do not ask for area/district — it is optional. Search with budget+period (and known filters). Area only if the client names it.',
     };
+  }
+
+  if (
+    !(Number(state.budget) > 0)
+    && !isCatalogUnitConfirmed(state)
+    && state.activeScenario !== 'sharing'
+    && state.category !== 'sharing'
+  ) {
+    const offersCatalog =
+      /\/tproduct\//i.test(t)
+      || /colife\.(?:hk|ae)\//i.test(t)
+      || /подходящ\p{L}*\s+вариант|вот\s+(?:подходящ\p{L}*\s+)?вариант|here(?:'s| is) (?:a |an |one )?option|found (?:a |an )?(?:studio|apartment|unit)|рекомендую\s+(?:студи|квартир|вариант)/iu.test(
+        t,
+      );
+    if (offersCatalog) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'budget_required_before_offer',
+        agentInstruction:
+          'Ask monthly budget (ask_budget) before offering catalog units or links. Do not invent listings. Order: move_in → period → type → budget → search_apartments.',
+      };
+    }
   }
 
   const oob = state.activeScenario === 'out_of_budget' || state.category === 'out_of_budget';

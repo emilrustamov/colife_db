@@ -3,8 +3,7 @@ import { createBotWorker } from './lib/bot.js';
 import { findBotBySlug, loadBots } from './lib/bots.js';
 import { warmApartmentsCache } from './lib/catalog.js';
 import { warmBotHandbooks } from './lib/handbook.js';
-import olBotConfig from './config/ol-bot.js';
-import { loadScenarioNames } from './lib/scenarios.js';
+import { computePostponedFromDate, loadScenarioNames } from './lib/scenarios.js';
 import { getAiModel, getBotSetting, getBotSettingJson } from './lib/settings.js';
 
 const port = Number(process.env.PORT || 3000);
@@ -33,11 +32,7 @@ async function startWorkerForBot(row) {
     ? 'https://colife.hk/catalog'
     : 'https://colife.ae/catalog';
   const catalogUrl = await getBotSetting(row.id || null, 'catalog_url', catalogUrlDefault);
-  const postponedFromDate = await getBotSetting(
-    row.id || null,
-    'postponed_from_date',
-    olBotConfig.postponedFromDate,
-  );
+  const postponedFromDate = computePostponedFromDate();
   const fieldMapping = await getBotSettingJson(row.id || null, 'field_mapping', null);
   const currency = fieldMapping && typeof fieldMapping === 'object'
     ? String(fieldMapping.currency || '').trim()
@@ -66,6 +61,7 @@ async function startWorkerForBot(row) {
     allowedScenarios,
     pollMs: Number(process.env.POLL_MS || 3000),
     catalogRefreshMs: Number(process.env.CATALOG_REFRESH_MS || 60 * 60 * 1000),
+    messageDebounceMs: Number(process.env.MESSAGE_DEBOUNCE_MS || 30000),
     model,
   });
   worker.row = row;
@@ -185,11 +181,31 @@ app.post('/sandbox/turn', async (req, res) => {
     worker = await startWorkerForBot(row);
   }
   try {
-    const result = await worker.handleSandboxTurn(sessionId, text);
+    const debounce = req.body?.debounce === true || req.body?.debounce === 1 || req.body?.debounce === '1';
+    const result = await worker.handleSandboxTurn(sessionId, text, { debounce });
     res.json(result);
   } catch (err) {
     res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+app.post('/sandbox/pull', async (req, res) => {
+  if (!sandboxAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'unauthorized' });
+    return;
+  }
+  const botSlug = String(req.body?.bot || '').trim();
+  const sessionId = String(req.body?.sessionId || '').trim();
+  if (!botSlug || !sessionId) {
+    res.status(422).json({ ok: false, error: 'bot_session_required' });
+    return;
+  }
+  const worker = workers.get(botSlug);
+  if (!worker) {
+    res.status(404).json({ ok: false, error: 'bot_not_found' });
+    return;
+  }
+  res.json(worker.handleSandboxPull(sessionId));
 });
 
 app.post('/sandbox/reset', async (req, res) => {

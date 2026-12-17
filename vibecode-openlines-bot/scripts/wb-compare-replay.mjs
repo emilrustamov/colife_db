@@ -138,6 +138,7 @@ async function replayChat(chat) {
     model,
     pollMs: 60000,
     catalogRefreshMs: 86400000,
+    messageDebounceMs: 0,
   });
   const runStamp = Date.now();
   const dialogId = `wb-cmp-${chat.chatId}-${runStamp}`;

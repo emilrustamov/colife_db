@@ -1,11 +1,11 @@
-import olBotConfig from '../config/ol-bot.js';
 import { canReplaceCategory } from './categories.js';
 import { loadApartments } from './catalog.js';
 import { getBotSettingJson } from './settings.js';
 import { apartmentTypeFromRooms, roomsFromCatalogType } from './types.js';
-import { localizeReplyTypeLabels } from './reply.js';
+import { hasOfferRejectReason, localizeReplyTypeLabels, looksLikeOfferReject } from './reply.js';
 import {
   classifyBudgetTarget,
+  daysToCheckinFromMoveInDate,
   extractDaysToCheckin,
   extractSearchArgs,
   parseIsoDate,
@@ -207,7 +207,23 @@ export function resolveApartmentType(state) {
 }
 
 /**
- * Move-in strictly after bot postponedFromDate (settings), else config default.
+ * Postponed threshold: today + 4 months + 1 day (YYYY-MM-DD).
+ *
+ * @param {Date} [now]
+ * @returns {string}
+ */
+export function computePostponedFromDate(now = new Date()) {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  d.setMonth(d.getMonth() + 4);
+  d.setDate(d.getDate() + 1);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Move-in strictly after postponed threshold (formula, or explicit override for tests).
  *
  * @param {string|null|undefined} ddMmYyyy
  * @param {string|null|undefined} [postponedFromDate]
@@ -216,26 +232,40 @@ export function resolveApartmentType(state) {
 export function isPostponedMoveIn(ddMmYyyy, postponedFromDate = null) {
   const move = parseIsoDate(ddMmYyyy);
   if (!move) return false;
-  const from = parseIsoDate(postponedFromDate || olBotConfig.postponedFromDate);
+  const from = parseIsoDate(postponedFromDate || computePostponedFromDate());
   if (!from) return false;
   return move.getTime() > from.getTime();
 }
 
 /**
+ * Whole apartment / flat (not sharing room).
+ *
  * @param {string} text
  * @returns {boolean}
  */
+export function looksLikeWholeApartment(text) {
+  const t = String(text || '');
+  if (looksLikeRoomRequest(t)) return false;
+  return (
+    /(?:^|[^\p{L}\p{N}])(?:квартир\p{L}*|апартамент\p{L}*|apartments?|flats?|whole\s+apartment|private\s+apartment|отдельн\p{L}*\s+квартир\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+      t,
+    )
+  );
+}
+
 export function looksLikeRoomRequest(text) {
   const t = String(text || '');
   // Catalog products (HK Single/Ensuite, whole apartments) are not sharing leads.
   if (
-    /\b(?:ensuite(?:\s+room)?|single\s+room|private\s+room|studio|[1-3]\s*-?\s*br|[1-3]\s*-?\s*bedrooms?|bedroom\s*apartment|квартир)\b/i.test(
+    /(?:^|[^\p{L}\p{N}])(?:ensuite(?:\s+room)?|single\s+room|private\s+room|studio|[1-3]\s*-?\s*br|[1-3]\s*-?\s*bedrooms?|bedroom\s*apartment|квартир\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
       t,
     )
   ) {
     return false;
   }
-  return /\b(room|bedspace|bed\s*space|partition|master[-\s]?room|shared\s*room|shared\s*accommodation|co-?living|комнат[аыу]|койк)/i.test(t);
+  return /(?:^|[^\p{L}\p{N}])(?:room|bedspace|bed\s*space|partition|master[-\s]?room|shared\s*room|shared\s*accommodation|co-?living|комнат[аыуе]|койк\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+    t,
+  );
 }
 
 /**
@@ -249,11 +279,11 @@ export function looksLikeShortTerm(text) {
   return (
     /\b(weekly|per\s*week|week\s*option|short[-\s]?term)\b/i.test(t)
     || /посуточ|понедельн|подмесяц/i.test(t)
-    || /(?:^|[^\p{L}\p{N}])на\s+неделю(?=[^\p{L}\p{N}]|$)/iu.test(t)
+    || /(?:^|[^\p{L}\p{N}])на\s+(?:неделю|две\s+недели|пару\s+недель)(?=[^\p{L}\p{N}]|$)/iu.test(t)
     || /\bless\s+than\s+a\s+month\b/i.test(t)
     || /(?:^|[^\p{L}\p{N}])меньше\s+месяца(?=[^\p{L}\p{N}]|$)/iu.test(t)
-    || /(?:^|[^\p{L}\p{N}])(?:for|на|сроком)\s*([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?)(?=[^\p{L}\p{N}]|$)/iu.test(t)
-    || /(?:^|[^\p{L}\p{N}])([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?)\s*(?:rental|stay|аренд|прожив)/iu.test(t)
+    || /(?:^|[^\p{L}\p{N}])(?:for|на|сроком)\s*([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?|weeks?|недел\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(t)
+    || /(?:^|[^\p{L}\p{N}])([1-9]|[12]\d)\s*(?:days?|дн(?:я|ей|ень)?|weeks?|недел\p{L}*)\s*(?:rental|stay|аренд|прожив)/iu.test(t)
   );
 }
 
@@ -387,7 +417,7 @@ export function hydrateStateFromText(state, text, opts = {}) {
   const portalId = Number(state?.extras?.portalId) || null;
   const postponedFrom = opts.postponedFromDate
     || state.extras?.postponedFromDate
-    || olBotConfig.postponedFromDate;
+    || computePostponedFromDate();
   const allowedScenarios = Array.isArray(opts.allowedScenarios)
     ? opts.allowedScenarios
     : (Array.isArray(state.extras?.allowedScenarios) ? state.extras.allowedScenarios : null);
@@ -424,22 +454,24 @@ export function hydrateStateFromText(state, text, opts = {}) {
     d.setDate(d.getDate() + Number(args.days_to_checkin));
     state.routingMoveInDate = formatDdMmYyyy(d);
     state.savedMoveInDate = state.routingMoveInDate;
+  } else if (state.routingMoveInDate || state.savedMoveInDate) {
+    const fromDate = daysToCheckinFromMoveInDate(
+      state.routingMoveInDate || state.savedMoveInDate,
+    );
+    if (fromDate != null) {
+      state.extras.days_to_checkin = fromDate;
+      state.planningToMove = planningFromDays(fromDate);
+    }
   }
   const extractedUnit = extractUnitNumber(text);
   if (extractedUnit && !state.unitNumber) state.unitNumber = extractedUnit;
   const unitInFocus = isUnitInFocus(state);
 
   if (looksLikeRoomRequest(text) && !unitInFocus) {
-    const canShare = !state.activeScenario
-      || state.activeScenario === 'sharing'
-      || state.activeScenario === 'main';
-    if (canShare) {
-      state.apartmentType = 'room';
-      state.types = [];
-    }
+    state.apartmentType = 'room';
+    state.types = [];
   } else if (Array.isArray(args.types) && args.types.length) {
     state.apartmentType = apartmentTypeFromRooms(args.types[0]);
-    // Whole apartment after sharing: leave the sharing route.
     if (
       state.activeScenario === 'sharing'
       && state.apartmentType
@@ -448,10 +480,28 @@ export function hydrateStateFromText(state, text, opts = {}) {
       route(null);
       if (state.category === 'sharing') state.category = null;
     }
+  } else if (looksLikeWholeApartment(text) && state.apartmentType !== 'room') {
+    state.apartmentType = 'apartment';
+    if (state.activeScenario === 'sharing') {
+      route(null);
+      if (state.category === 'sharing') state.category = null;
+    }
   }
 
-  if (looksLikeShortTerm(text) && (state.period == null || state.period >= 1)) {
+  if (
+    looksLikeShortTerm(text)
+    && !state.extras?.shortTermAccepted
+    && (state.period == null || Number(state.period) >= 1)
+  ) {
     state.period = 0.5;
+  }
+
+  if (
+    (state.activeScenario === 'short_term' || state.category === 'short_term')
+    && looksLikeAffirmative(text)
+    && !(Number(state.period) >= 1)
+  ) {
+    state.period = 1;
   }
 
   if (args.areaFlexible) state.extras.areaFlexible = true;
@@ -474,12 +524,36 @@ export function hydrateStateFromText(state, text, opts = {}) {
     ) {
       route('postponed');
       if (canReplaceCategory(state.category, 'postponed')) state.category = 'postponed';
+    } else if (
+      looksLikeShortTerm(text)
+      && !unitInFocus
+      && !state.extras?.shortTermAccepted
+      && !(Number(state.period) >= 1)
+    ) {
+      route('short_term');
     } else if (looksLikeRoomRequest(text) && !unitInFocus) {
       route('sharing');
-    } else if (looksLikeShortTerm(text) && !unitInFocus) {
-      route('short_term');
     } else if (args.days_to_checkin != null && args.days_to_checkin <= 1) {
       route('urgent_move_in');
+    }
+  }
+
+  if (
+    (state.activeScenario === 'short_term' || state.category === 'short_term')
+    && Number(state.period) >= 1
+  ) {
+    state.extras.shortTermAccepted = true;
+    state.extras.shortTermNoticeSent = true;
+    if (state.apartmentType === 'room') {
+      const activated = route('sharing');
+      if (activated?.ok === false || state.activeScenario === 'short_term') {
+        state.activeScenario = null;
+      }
+      state.category = 'sharing';
+    } else {
+      route(null);
+      state.activeScenario = null;
+      if (state.category === 'short_term') state.category = null;
     }
   }
 
@@ -497,26 +571,53 @@ export function hydrateStateFromText(state, text, opts = {}) {
       move_in_date: state.routingMoveInDate,
       exclude_ids: state.excludeIds,
     }, loadApartments(portalId));
-    if (
-      classified.category === 'out_of_budget'
-      && canReplaceCategory(state.category, 'out_of_budget')
-    ) {
-      route('out_of_budget');
-      state.category = 'out_of_budget';
+    if (classified.category && canReplaceCategory(state.category, classified.category)) {
+      state.category = classified.category;
+      if (classified.category === 'out_of_budget') {
+        route('out_of_budget');
+      } else if (
+        classified.category === 'supertarget'
+        && Number(state.extras.days_to_checkin) <= 1
+        && !state.activeScenario
+      ) {
+        route('urgent_move_in');
+      }
+    }
+  }
+
+  const nextMoveIn = state.routingMoveInDate || state.savedMoveInDate || null;
+  const paramsChanged =
+    prevBudget !== state.budget
+    || prevPeriod !== state.period
+    || prevTypes !== JSON.stringify(state.types || [])
+    || prevArea !== JSON.stringify(state.area || [])
+    || prevMoveIn !== nextMoveIn;
+
+  if ((state.shownLinks || []).length && looksLikeOfferReject(text)) {
+    state.extras.lastOfferRejected = true;
+    if (hasOfferRejectReason(text) || paramsChanged) {
+      state.extras.offerFeedbackDone = true;
+      state.extras.awaitingOfferFeedback = false;
+    } else {
+      state.extras.awaitingOfferFeedback = true;
+      state.extras.offerFeedbackDone = false;
+    }
+  } else if (state.extras?.awaitingOfferFeedback && !state.extras?.offerFeedbackDone) {
+    if (hasOfferRejectReason(text) || paramsChanged || String(text || '').trim().length >= 2) {
+      state.extras.offerFeedbackDone = true;
+      state.extras.awaitingOfferFeedback = false;
     }
   }
 
   // After a miss: any param change from the client counts as the required flex.
   if (state.extras?.lastSearchNotFound && !state.extras?.flexApplied) {
-    const nextMoveIn = state.routingMoveInDate || state.savedMoveInDate || null;
     const flexed =
-      prevBudget !== state.budget
-      || prevPeriod !== state.period
-      || prevTypes !== JSON.stringify(state.types || [])
-      || prevArea !== JSON.stringify(state.area || [])
-      || prevMoveIn !== nextMoveIn
+      paramsChanged
       || /\b(yes|да|ok|okay|можно|согласен|raise|выше|другой|another|flex|гибк)\b/i.test(text);
-    if (flexed) state.extras.flexApplied = true;
+    if (flexed) {
+      state.extras.flexApplied = true;
+      state.extras.searchedAfterFlex = false;
+    }
   }
 }
 
@@ -589,6 +690,112 @@ export function isBareGreeting(text) {
   const t = String(text || '').trim();
   if (!t || t.length > 48) return false;
   return /^(hi|hello|hey|привет|здравствуй(?:те)?|добр(?:ый|ое|ого)\s+(?:дн[яь]|вечер|утро)|good\s+(?:morning|afternoon|evening))(?:\s+there)?[\s!.🙂😊👋]*$/iu.test(t);
+}
+
+/**
+ * Client accepts the 30-day minimum after short_term notice.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeAffirmative(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length > 64) return false;
+  return (
+    /^(да|yes|ok|okay|ага|угу|конечно|согласен|согласна|готов|готова|можно|sure|yep|yeah|fine)([.!,…]|$)/iu.test(t)
+    || /^(да|yes)[,!]?\s+(?:готов|готова|можно|согласен|sure|ok|okay)\b/iu.test(t)
+    || /готов\p{L}*\s+(?:рассмотр|на\s+месяц|от\s+месяц|30)/iu.test(t)
+  );
+}
+
+/**
+ * Greeting copy without the trailing qualify question (when slots are already known).
+ *
+ * @param {string} greeting
+ * @returns {string}
+ */
+export function greetingIntroOnly(greeting) {
+  const t = String(greeting || '').trim();
+  if (!t) return '';
+  if (!t.includes('?')) return t;
+  const markers = [
+    'Когда вы',
+    'Когда планируете',
+    'When would',
+    'When do',
+    'When are',
+    'What type',
+    'How long',
+    'Какой у вас',
+    '你',
+  ];
+  let cut = -1;
+  const lower = t.toLowerCase();
+  for (const marker of markers) {
+    const i = lower.indexOf(marker.toLowerCase());
+    if (i > 0 && (cut < 0 || i < cut)) cut = i;
+  }
+  if (cut > 0) return t.slice(0, cut).trim();
+  return t.replace(/\s+\S[\s\S]*\?\s*$/u, '').trim() || t.replace(/\?\s*$/u, '').trim();
+}
+
+/**
+ * Prepend greeting intro to the first client reply when not yet introduced.
+ *
+ * @param {string} intro
+ * @param {string} body
+ * @returns {string}
+ */
+export function mergeOpeningGreeting(intro, body) {
+  const head = String(intro || '').trim();
+  const text = String(body || '').trim();
+  if (!head) return text;
+  if (!text) return head;
+  if (text.startsWith(head)) return text;
+  const headStem = head.slice(0, Math.min(20, head.length));
+  if (headStem && text.startsWith(headStem)) return text;
+  return `${head}\n\n${text}`;
+}
+
+/**
+ * First-turn opener that should get skill:client_notices#greeting.
+ * Early short_term/postponed paths prepend intro themselves.
+ *
+ * @param {object} state
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function needsOpeningGreeting(state, text) {
+  if (state?.introduced) return false;
+  if (state?.extras?.tenantIssue) return false;
+  if (state?.activeScenario === 'short_term' || state?.activeScenario === 'postponed') {
+    return false;
+  }
+  if (isBareGreeting(text)) return true;
+  const t = String(text || '').trim();
+  if (!t || t.length > 160) return false;
+  return (
+    /(?:ищу|нужн\p{L}*|looking for|need|want|interested in).{0,40}(?:квартир|апартамент|комнат|жиль|apartment|flat|room|studio|housing|place to (?:live|stay))/iu.test(
+      t,
+    )
+    || /^(?:квартир\p{L}*|апартамент\p{L}*|комнат\p{L}*|студи\p{L}*|apartment|studio|room)[\s!.]*$/iu.test(t)
+  );
+}
+
+/**
+ * Move-in or stay length already known — greeting should not re-ask.
+ *
+ * @param {import('./state.js').DialogState|null|undefined} state
+ * @returns {boolean}
+ */
+export function openingGreetingHasKnownSlots(state) {
+  if (!state) return false;
+  if (state.routingMoveInDate || state.savedMoveInDate) return true;
+  if (state.extras?.days_to_checkin != null) return true;
+  if (Number(state.period) > 0 || state.period === 0.5) return true;
+  if (Number(state.budget) > 0) return true;
+  if (state.unitNumber) return true;
+  return false;
 }
 
 /**
@@ -706,6 +913,69 @@ export function looksLikeReasoningLeak(text) {
 }
 
 /**
+ * Strip trailing punctuation commonly glued to URLs by the model.
+ *
+ * @param {string} url
+ * @returns {string}
+ */
+function cleanHttpUrl(url) {
+  return String(url || '').replace(/[.,;:!?）】\]]+$/g, '');
+}
+
+/**
+ * Collapse nested/broken [url]…[/url] into one clean BBCode tag per href.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function normalizeUrlBbcode(text) {
+  /** @type {string[]} */
+  const kept = [];
+  /**
+   * @param {string} href
+   * @param {string} [label]
+   * @returns {string}
+   */
+  const keep = (href, label) => {
+    const clean = cleanHttpUrl(href);
+    let lab = String(label || '')
+      .replace(/\[\/?url[^\]]*\]/gi, '')
+      .trim();
+    if (!lab || /^https?:\/\//i.test(lab)) lab = clean;
+    const token = `\u0000BBURL${kept.length}\u0000`;
+    kept.push(`[url=${clean}]${lab}[/url]`);
+    return token;
+  };
+
+  let out = String(text || '');
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, href) => keep(href, label));
+  out = out.replace(/\[url=(https?:\/\/[^\s\]]+)\]([\s\S]*?)\[\/url\]/gi, (full, href, label) => {
+    if (/\[url=/i.test(label) || /\[\/url/i.test(label)) return full;
+    return keep(href, label);
+  });
+
+  // Broken / nested leftovers: strip chrome, keep bare URLs, dedupe adjacent repeats.
+  out = out.replace(/\[url=[^\]]*\]/gi, ' ');
+  out = out.replace(/\[\/url\]/gi, ' ');
+  out = out.replace(/\[\/?url[^\]]*\]/gi, ' ');
+  out = out.replace(/(?:(?:https?:\/\/[^\s\]<>"']+)\s*)+/g, (run) => {
+    const urls = [...run.matchAll(/https?:\/\/[^\s\]<>"']+/g)].map((m) => cleanHttpUrl(m[0]));
+    /** @type {string[]} */
+    const unique = [];
+    for (const u of urls) {
+      if (u && !unique.includes(u)) unique.push(u);
+    }
+    return `${unique.map((u) => keep(u, u)).join(' ')} `;
+  });
+
+  out = out.replace(/[^\S\n]{2,}/g, ' ');
+  kept.forEach((bb, i) => {
+    out = out.split(`\u0000BBURL${i}\u0000`).join(bb);
+  });
+  return out;
+}
+
+/**
  * Strip model meta markers and normalize client-facing Bitrix message text.
  *
  * @param {string} text
@@ -715,11 +985,11 @@ export function sanitizeClientText(text) {
   let out = String(text || '')
     .replace(/\[?\s*End of Turn\s*\]?/gi, ' ')
     .replace(/\r\n?/g, '\n')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '[url=$2]$1[/url]')
     .replace(/<br\s*\/?>/gi, '\n');
 
   out = out.replace(/[^\S\n]+/g, ' ');
   out = out.replace(/ *\n */g, '\n');
+  out = normalizeUrlBbcode(out);
   out = out.replace(/([^\n])\s+(\d{1,2})\.\s+(?=\[url=|[A-Za-zА-Яа-яЁё«"0-9])/g, '$1\n$2. ');
   if (/\n\d+\.\s/.test(out)) {
     out = out.replace(
@@ -732,36 +1002,55 @@ export function sanitizeClientText(text) {
 }
 
 /**
- * Keep at most one client-facing question (Wikibot-style turns).
- * Collapses "1. …? 2. …?" lists and cuts after the first ? / ؟.
+ * Keep at most `maxQuestions` client-facing asks (qualify may pack remaining slots).
+ * Drops numbered items from 3+; cuts after the Nth ? / ؟.
  *
  * @param {string} text
+ * @param {number} [maxQuestions=2]
  * @returns {string}
  */
-export function clampToOneQuestion(text) {
+export function clampToMaxQuestions(text, maxQuestions = 2) {
   let t = String(text || '').trim();
   if (!t) return t;
+  const max = Math.max(1, Math.min(3, Number(maxQuestions) || 2));
 
-  // Numbered multi-ask: keep preamble + first item only.
-  if (/\n\s*2[\).:]/.test(t) || /\n\s*2\s+/.test(t)) {
-    const m = t.match(/^([\s\S]*?)(?:^|\n)\s*1[\).:]\s*([^\n]+)/m);
-    if (m) {
-      const preamble = m[1]
+  const numbered = [...t.matchAll(/(?:^|\n)\s*(\d+)[\).:]\s*([^\n]+)/g)];
+  const overflow = numbered.some((row) => Number(row[1]) > max);
+  if (overflow || (max === 1 && numbered.some((row) => Number(row[1]) >= 2))) {
+    const items = numbered
+      .filter((row) => {
+        const n = Number(row[1]);
+        return n >= 1 && n <= max;
+      })
+      .map((row) => String(row[2] || '').trim())
+      .filter(Boolean);
+    if (items.length) {
+      const headIdx = t.search(/(?:^|\n)\s*1[\).:]/m);
+      const preamble = (headIdx >= 0 ? t.slice(0, headIdx) : '')
         .replace(/\s*(?:could you|please|tell me|let me know|подскажите|уточните)[:\s]*$/i, '')
         .trim();
-      const first = String(m[2] || '').trim();
-      t = preamble ? `${preamble}\n\n${first}` : first;
+      const body = items.map((line, i) => `${i + 1}. ${line}`).join('\n');
+      t = preamble ? `${preamble}\n\n${body}` : body;
     }
   }
 
   const marks = [...t.matchAll(/[?？]/g)];
-  if (marks.length >= 2) {
-    const cut = t.slice(0, marks[0].index + 1).trim();
-    const rest = t.slice(marks[0].index + 1);
+  if (marks.length > max) {
+    const cutAt = marks[max - 1].index + 1;
+    const cut = t.slice(0, cutAt).trim();
+    const rest = t.slice(cutAt);
     const orphanLink = rest.match(/https?:\/\/\S+/i);
     t = orphanLink && !/https?:\/\//i.test(cut) ? `${cut} ${orphanLink[0]}`.trim() : cut;
   }
   return t;
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+export function clampToOneQuestion(text) {
+  return clampToMaxQuestions(text, 1);
 }
 
 /**
@@ -775,5 +1064,5 @@ export function prepareClientAnswer(text, lang = null) {
   let out = sanitizeClientText(text);
   if (!out || looksLikeReasoningLeak(out)) return '';
   out = localizeReplyTypeLabels(out, lang);
-  return clampToOneQuestion(out);
+  return clampToMaxQuestions(out, 2);
 }

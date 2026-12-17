@@ -94,11 +94,6 @@ class BotController extends Controller
         OlBotSetting::setValue($botId, 'scenario_keys', json_encode(OlBotCatalogDefaults::SCENARIOS));
         OlBotSetting::setValue($botId, 'skill_keys', json_encode(OlBotCatalogDefaults::SKILLS));
         OlBotSetting::setValue($botId, 'tool_keys', json_encode(OlBotCatalogDefaults::TOOLS));
-        OlBotSetting::setValue(
-            $botId,
-            'postponed_from_date',
-            (string) config('ol_bot.postponed_from_date', '2026-12-10'),
-        );
         OlBotContext::select($request, $bot);
 
         return redirect()

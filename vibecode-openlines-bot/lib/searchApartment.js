@@ -17,11 +17,94 @@ const PREFER_CATEGORY = olBotConfig.search.preferCategory;
  * @property {number[]} [types]
  * @property {number} [period]
  * @property {number[]} [exclude_ids]
+ * @property {string[]} [exclude_links]
  * @property {number} [days_to_checkin]
  * @property {string} [move_in_date]
  * @property {boolean} [areaFlexible]
  * @property {number} [guests]
  */
+
+/**
+ * Normalize a catalog URL for dedupe (strip trailing punctuation/slash).
+ *
+ * @param {string} url
+ * @returns {string}
+ */
+export function normalizeCatalogLink(url) {
+  return String(url || '')
+    .trim()
+    .replace(/[.,;:!?)\]]+$/g, '')
+    .replace(/\/$/, '')
+    .toLowerCase();
+}
+
+/**
+ * Apartment uid(s) embedded in a Colife /tproduct/ URL (HK: uid-…, AE: storepart-uid-…).
+ *
+ * @param {string} url
+ * @returns {number[]}
+ */
+export function extractApartmentIdsFromUrl(url) {
+  const slug = String(url || '').match(/\/tproduct\/([^/?#]+)/i)?.[1] || '';
+  const nums = slug.match(/\d{9,}/g) || [];
+  if (nums.length >= 2) {
+    const id = Number(nums[1]);
+    return Number.isFinite(id) && id > 0 ? [id] : [];
+  }
+  if (nums.length === 1) {
+    const id = Number(nums[0]);
+    return Number.isFinite(id) && id > 0 ? [id] : [];
+  }
+  return [];
+}
+
+/**
+ * Merge state + tool exclude_ids and ids parsed from already shown links.
+ *
+ * @param {{ excludeIds?: number[], shownLinks?: string[] }} state
+ * @param {{ exclude_ids?: number[] }} [args]
+ * @returns {number[]}
+ */
+export function mergeSearchExcludeIds(state, args = {}) {
+  /** @type {Set<number>} */
+  const ids = new Set();
+  const add = (raw) => {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) ids.add(n);
+  };
+  for (const id of state?.excludeIds || []) add(id);
+  if (Array.isArray(args?.exclude_ids)) {
+    for (const id of args.exclude_ids) add(id);
+  }
+  for (const link of state?.shownLinks || []) {
+    for (const id of extractApartmentIdsFromUrl(link)) add(id);
+  }
+  return [...ids];
+}
+
+/**
+ * Remember catalog links/ids from client-facing text so each unit is offered once.
+ *
+ * @param {{ excludeIds?: number[], shownLinks?: string[] }} state
+ * @param {string} text
+ * @returns {void}
+ */
+export function rememberShownCatalogFromText(state, text) {
+  if (!state) return;
+  if (!Array.isArray(state.shownLinks)) state.shownLinks = [];
+  if (!Array.isArray(state.excludeIds)) state.excludeIds = [];
+  const urls = String(text || '').match(/https?:\/\/[^\s)\]]+/g) || [];
+  for (const raw of urls) {
+    const url = normalizeCatalogLink(raw);
+    if (!/\/tproduct\//i.test(url)) continue;
+    if (!state.shownLinks.some((l) => normalizeCatalogLink(l) === url)) {
+      state.shownLinks.push(url);
+    }
+    for (const id of extractApartmentIdsFromUrl(url)) {
+      if (!state.excludeIds.includes(id)) state.excludeIds.push(id);
+    }
+  }
+}
 
 const MONTH_ALIASES = [
   ['январ', 'jan'],
@@ -234,7 +317,20 @@ function formatDdMmYyyyDate(date) {
 }
 
 /**
- * Normalize client/tool move-in: past calendar years bump forward to the next valid date.
+ * @param {number} days
+ * @param {Date} [now]
+ * @returns {string|null}
+ */
+export function moveInDateFromDays(days, now = new Date()) {
+  const n = Number(days);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  d.setDate(d.getDate() + Math.round(n));
+  return formatDdMmYyyyDate(d);
+}
+
+/**
+ * Normalize client/tool move-in: relative phrases → today+days; past calendar years bump forward.
  *
  * @param {string|null|undefined} value
  * @returns {string|null}
@@ -242,6 +338,10 @@ function formatDdMmYyyyDate(date) {
 export function normalizeMoveInDate(value) {
   const raw = String(value || '').trim();
   if (!raw) return null;
+  const relativeDays = extractDaysToCheckin(raw);
+  if (relativeDays != null && !/^\d{4}-\d{2}-\d{2}$/.test(raw) && !/^\d{2}-\d{2}-\d{4}$/.test(raw)) {
+    return moveInDateFromDays(relativeDays);
+  }
   const parsed = parseIsoDate(raw);
   if (!parsed) return null;
   const now = new Date();
@@ -251,6 +351,49 @@ export function normalizeMoveInDate(value) {
     d = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
   }
   return formatDdMmYyyyDate(d);
+}
+
+/**
+ * Days from today until a normalized move-in date (DD-MM-YYYY / ISO).
+ *
+ * @param {string|null|undefined} value
+ * @returns {number|null}
+ */
+export function daysToCheckinFromMoveInDate(value) {
+  const normalized = normalizeMoveInDate(value);
+  if (!normalized) return null;
+  const parsed = parseIsoDate(normalized);
+  if (!parsed) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((parsed.getTime() - today.getTime()) / 86400000);
+  return Number.isFinite(diff) && diff >= 0 ? diff : null;
+}
+
+/**
+ * Resolve tool move-in: relative phrase first; if model sends a past absolute date while
+ * hydrate already has days_to_checkin, keep today+days (do not year-roll a wrong "today").
+ *
+ * @param {string|null|undefined} value
+ * @param {{ daysToCheckin?: number|null }} [opts]
+ * @returns {string|null}
+ */
+export function resolveMoveInDateInput(value, opts = {}) {
+  const raw = String(value || '').trim();
+  const stateDays = opts.daysToCheckin;
+  const fromStateDays = stateDays != null && Number.isFinite(Number(stateDays))
+    ? moveInDateFromDays(Number(stateDays))
+    : null;
+  if (!raw) return fromStateDays;
+
+  const explicitAbsolute = /^\d{4}-\d{2}-\d{2}$/.test(raw) || /^\d{2}-\d{2}-\d{4}$/.test(raw);
+  const parsedRaw = explicitAbsolute ? parseIsoDate(raw) : null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (fromStateDays && parsedRaw && parsedRaw.getTime() < today.getTime()) {
+    return fromStateDays;
+  }
+  return normalizeMoveInDate(raw) || fromStateDays;
 }
 
 /**
@@ -817,12 +960,20 @@ function findMatchingApartments(args, sourceApartments) {
   }
 
   const excludeIds = args.exclude_ids ?? [];
+  const excludeLinkKeys = new Set(
+    (args.exclude_links || []).map((l) => normalizeCatalogLink(l)).filter(Boolean),
+  );
   let apartments = sourceApartments
     .map((item) => ({
       ...item,
       apartmentId: Number(item.apartmentId ?? item.uid),
     }))
-    .filter((item) => !excludeIds.some((v) => Number(v) === Number(item.apartmentId)));
+    .filter((item) => !excludeIds.some((v) => Number(v) === Number(item.apartmentId)))
+    .filter((item) => {
+      if (!excludeLinkKeys.size) return true;
+      const key = normalizeCatalogLink(item.link);
+      return !key || !excludeLinkKeys.has(key);
+    });
 
   const moveIn = parseIsoDate(args.move_in_date);
   if (moveIn) {
@@ -1045,7 +1196,7 @@ export function classifyBudgetTarget(args, sourceApartments) {
     };
   }
 
-  // Absolute catalog floor (no PRICE_FLEX): below min → out_of_budget even if urgent/supertarget window.
+  // Absolute catalog floor (no PRICE_FLEX): below min → out_of_budget even if today/tomorrow.
   const typeLabels = (args.types ?? []).map((item) => typeToLabel(item)).filter(Boolean);
   const floorPrices = sourceApartments
     .filter((item) => {
@@ -1067,6 +1218,18 @@ export function classifyBudgetTarget(args, sourceApartments) {
   }
 
   const found = findMatchingApartments(args, sourceApartments);
+  // Today/tomorrow + budget at/above catalog floor → always supertarget (even if no exact match yet).
+  if (days <= 1) {
+    return {
+      category: 'supertarget',
+      hasMatch: found.matches.length > 0,
+      days_to_checkin: days,
+      min_price: catalogMin ?? undefined,
+      agentInstruction:
+        '*ВЫЗОВИ* qualify_lead(supertarget): move-in today/tomorrow and budget meets catalog minimum. Continue search/offer; do not use out_of_budget.',
+    };
+  }
+
   if (!found.matches.length) {
     return {
       hasMatch: false,

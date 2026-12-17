@@ -24,7 +24,8 @@ function run(turns) {
   const state = createDialogState();
   for (const text of turns) {
     const langText = languageSourceText(text);
-    if (langText) state.language = detectLang(langText);
+    const detected = langText ? detectLang(langText) : null;
+    if (detected) state.language = detected;
     else if (!state.language) state.language = 'en';
     if (!isRobotOnlyMessage(text)) hydrateStateFromText(state, text);
   }

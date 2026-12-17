@@ -1,7 +1,7 @@
 import { loadTemplate } from './templates.js';
 
 /**
- * Parse skill:client_notices body into { key: { ru, en } }.
+ * Parse skill:client_notices body into { key: { ru, en, yue } }.
  *
  * Format:
  * ## greeting
@@ -9,12 +9,14 @@ import { loadTemplate } from './templates.js';
  * …
  * ### en
  * …
+ * ### yue
+ * …
  *
  * @param {string} body
- * @returns {Record<string, { ru?: string, en?: string }>}
+ * @returns {Record<string, { ru?: string, en?: string, yue?: string }>}
  */
 export function parseClientNotices(body) {
-  /** @type {Record<string, { ru?: string, en?: string }>} */
+  /** @type {Record<string, { ru?: string, en?: string, yue?: string }>} */
   const map = Object.create(null);
   let key = null;
   let lang = null;
@@ -39,10 +41,11 @@ export function parseClientNotices(body) {
       lang = null;
       continue;
     }
-    const mLang = /^###\s+(ru|en)\s*$/i.exec(line);
+    const mLang = /^###\s+(ru|en|yue|zh)\s*$/i.exec(line);
     if (mLang) {
       flush();
-      lang = mLang[1].toLowerCase();
+      const raw = mLang[1].toLowerCase();
+      lang = raw === 'zh' ? 'yue' : raw;
       continue;
     }
     if (key && lang) buf.push(line);
@@ -52,17 +55,17 @@ export function parseClientNotices(body) {
 }
 
 /**
- * @param {Record<string, { ru?: string, en?: string }>} map
+ * @param {Record<string, { ru?: string, en?: string, yue?: string }>} map
  * @param {string} key
  * @param {string|null|undefined} lang
  * @param {Record<string, string|number|null|undefined>} [vars]
  * @returns {string}
  */
 export function renderClientNotice(map, key, lang, vars = {}) {
-  const L = lang === 'ru' ? 'ru' : 'en';
-  const text = map?.[key]?.[L];
+  const wanted = lang === 'ru' ? 'ru' : (lang === 'yue' || lang === 'zh') ? 'yue' : 'en';
+  const text = map?.[key]?.[wanted] || (wanted === 'yue' ? map?.[key]?.en : undefined);
   if (!text) {
-    throw new Error(`client_notices missing section ${key}/${L}`);
+    throw new Error(`client_notices missing section ${key}/${wanted}`);
   }
   return text.replace(/\{([a-z0-9_]+)\}/gi, (_, name) => {
     const v = vars[name];

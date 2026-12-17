@@ -90,9 +90,84 @@ test('gate blocks after first not_found until flex + retry', async () => {
 
 test('gate allows leave when offers were already shown', () => {
   const state = createDialogState();
-  state.searchAttempts = 0;
+  state.searchAttempts = 1;
   state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
+  state.transcript = ['User: ок, спасибо'];
   assert.equal(handoffSearchGate(state), null);
+});
+
+test('gate asks offer feedback on bare reject before next search', () => {
+  const state = createDialogState();
+  state.searchAttempts = 1;
+  state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
+  state.excludeIds = [1];
+  state.transcript = ['User: нет'];
+  assert.equal(handoffSearchGate(state)?.error, 'offer_feedback_required');
+});
+
+test('gate requires next search after reject feedback', () => {
+  const state = createDialogState();
+  state.searchAttempts = 1;
+  state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
+  state.excludeIds = [1];
+  state.extras.offerFeedbackDone = true;
+  state.transcript = ['User: дорого'];
+  assert.equal(handoffSearchGate(state)?.error, 'next_options_required');
+});
+
+test('gate requires flex after reject exhausts catalog', () => {
+  const state = createDialogState();
+  state.searchAttempts = 2;
+  state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
+  state.extras.lastSearchNotFound = true;
+  state.transcript = ['User: нет'];
+  assert.equal(handoffSearchGate(state)?.error, 'flex_required');
+});
+
+test('gate allows leave after flex retry still empty', () => {
+  const state = createDialogState();
+  state.searchAttempts = 3;
+  state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
+  state.extras.lastSearchNotFound = true;
+  state.extras.flexApplied = true;
+  state.extras.searchedAfterFlex = true;
+  state.transcript = ['User: нет'];
+  assert.equal(handoffSearchGate(state), null);
+});
+
+test('search_apartments requires budget before first offer', async () => {
+  setApartmentsCache(sample, 1);
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const blocked = await executeTool(
+    state,
+    'search_apartments',
+    { types: [0], period: 3 },
+    runtime,
+  );
+  assert.equal(blocked.error, 'budget_required');
+  assert.equal(state.searchAttempts || 0, 0);
+});
+
+test('search_apartments keeps shown units excluded even if model clears exclude_ids', async () => {
+  setApartmentsCache(sample, 1);
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  state.budget = 7000;
+  state.period = 1;
+  state.types = [0];
+  state.excludeIds = [1];
+  state.shownLinks = ['https://colife.ae/catalog/tproduct/1'];
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const hit = await executeTool(
+    state,
+    'search_apartments',
+    { area: ['JVC'], types: [0], price: 7000, period: 1, exclude_ids: [] },
+    runtime,
+  );
+  assert.ok((hit.apartments || []).every((row) => Number(row.apartment?.apartmentId) !== 1));
+  assert.ok(state.excludeIds.includes(1));
 });
 
 test('unit in focus blocks leave even when unit link was shown', () => {

@@ -12,3 +12,4 @@ alwaysApply: true
 3. Правки текста: UI `/ol-bot/templates/*` или UPDATE/INSERT новой активной версии в БД для нужного `bot_id`.
 4. Сидер `OlBotBotSettingsSeeder` может трогать только settings / пустые scope-tools, **не** `body` шаблонов.
 5. Миграции не должны массово переписывать instruction bodies без явного запроса пользователя.
+6. Порог postponed = формула `сегодня + 4 месяца + 1 день` в коде (`computePostponedFromDate`); не выносить фиксированную дату в админку.

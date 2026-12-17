@@ -3,9 +3,13 @@ import { canReplaceCategory } from './categories.js';
 import {
   classifyBudgetTarget,
   convertPriceVariants,
+  daysToCheckinFromMoveInDate,
   getPriceToCheck,
+  mergeSearchExcludeIds,
   normalizeMoveInDate,
   periodCoveredByLadder,
+  rememberShownCatalogFromText,
+  resolveMoveInDateInput,
   searchApartments,
   unitFitsMoveIn,
 } from './searchApartment.js';
@@ -29,7 +33,7 @@ import {
   writeLeaveSnapshot,
   writeMoveInDate,
 } from './crm.js';
-import { wantsBookingHandoff, wantsOperator } from './reply.js';
+import { looksLikeOfferReject, wantsBookingHandoff, wantsOperator } from './reply.js';
 import {
   guardMakeAnswer,
   nextOobTypeDown,
@@ -337,10 +341,64 @@ export function handoffSearchGate(state, leaveReason = null) {
         'Catalog unit is in focus. Keep answering price/dates/availability for that unit. leave_chat only if the client asked for a human/operator or confirmed viewing/booking.',
     };
   }
-  // Client already saw search offers — further handoff is allowed.
-  if ((state.shownLinks || []).length) return null;
 
   const attempts = Number(state.searchAttempts) || 0;
+  const shown = (state.shownLinks || []).length > 0;
+  const rejected = looksLikeOfferReject(lastUser);
+
+  if (
+    shown
+    && (
+      rejected
+      || state.extras?.lastSearchNotFound
+      || state.extras?.awaitingOfferFeedback
+      || state.extras?.offerFeedbackDone
+    )
+  ) {
+    if (!state.extras?.lastSearchNotFound && !state.extras?.offerFeedbackDone) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'offer_feedback_required',
+        agentInstruction:
+          'Client rejected the last option. Ask ONE short question: what does not fit — area, price, type, or something else? Wait for the answer. Do not leave_chat and do not search yet.',
+      };
+    }
+    if (!state.extras?.lastSearchNotFound && state.extras?.offerFeedbackDone) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'next_options_required',
+        agentInstruction:
+          'Client said what does not fit. Call search_apartments with exclude_ids of already shown apartments and offer the next matches. Do not leave_chat.',
+      };
+    }
+    if (!state.extras?.flexApplied) {
+      const budgetHint = !(Number(state.budget) > 0)
+        ? ' Prefer asking monthly budget if still unknown.'
+        : '';
+      return {
+        ok: false,
+        blocked: true,
+        error: 'flex_required',
+        agentInstruction:
+          `No more options with current filters after excludes.${budgetHint} Ask ONE flex (budget OR area OR type OR move-in), wait for the answer, then call search_apartments again. Do not leave_chat yet.`,
+      };
+    }
+    if (!state.extras?.searchedAfterFlex) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'search_retry_required',
+        agentInstruction:
+          'Client flexed after exhausted options — call search_apartments again with updated params (keep exclude_ids). Hand off only if that retry still fails.',
+      };
+    }
+    return null;
+  }
+
+  if (shown) return null;
+
   if (attempts < 1) {
     return {
       ok: false,
@@ -361,7 +419,7 @@ export function handoffSearchGate(state, leaveReason = null) {
           'Do not hand off yet. After the empty search ask ONE flex (budget OR area OR type OR move-in), wait for the answer, then call search_apartments again.',
       };
     }
-    if (attempts < 2) {
+    if (attempts < 2 || !state.extras?.searchedAfterFlex) {
       return {
         ok: false,
         blocked: true,
@@ -389,7 +447,27 @@ export async function executeTool(state, name, args, runtime) {
   if (name === 'search_apartments') {
     const blocked = blockApartmentCatalogTools(state);
     if (blocked) return { ...blocked };
-    const prevNotFound = Boolean(state.extras?.lastSearchNotFound);
+    const priceArg = a.price != null && Number(a.price) > 0 ? Number(a.price) : Number(state.budget);
+    if (!(priceArg > 0) && !isUnitInFocus(state) && !isCatalogUnitConfirmed(state)) {
+      return {
+        ok: false,
+        error: 'budget_required',
+        agentInstruction:
+          'Ask monthly budget (ask_budget) before search_apartments. Do not invent a budget. Qualification order: move_in → period → type → budget → search.',
+      };
+    }
+    if (
+      (state.shownLinks || []).length
+      && state.extras?.awaitingOfferFeedback
+      && !state.extras?.offerFeedbackDone
+    ) {
+      return {
+        ok: false,
+        error: 'offer_feedback_required',
+        agentInstruction:
+          'Ask what does not fit in the last option (area, price, type, or something else) before searching again.',
+      };
+    }
     if (Array.isArray(a.types) && a.types.length) {
       state.types = a.types.map(Number);
     }
@@ -400,15 +478,18 @@ export async function executeTool(state, name, args, runtime) {
       if (normalized) state.routingMoveInDate = normalized;
     }
     if (Array.isArray(a.area) && a.area.length) state.area = a.area.map(String);
-    const exclude = Array.isArray(a.exclude_ids) ? a.exclude_ids.map(Number) : state.excludeIds.slice();
+    const exclude = mergeSearchExcludeIds(state, a);
+    state.excludeIds = exclude;
     const moveIn = normalizeMoveInDate(a.move_in_date || state.routingMoveInDate);
     if (moveIn) state.routingMoveInDate = moveIn;
+    if (state.extras?.flexApplied) state.extras.searchedAfterFlex = true;
     const result = searchApartments({
       area: a.area || state.area,
       price: a.price ?? state.budget,
       types: a.types || state.types,
       period: a.period ?? state.period,
       exclude_ids: exclude,
+      exclude_links: state.shownLinks || [],
       move_in_date: moveIn || state.routingMoveInDate,
     }, loadApartments(portalId));
     state.searchAttempts = (Number(state.searchAttempts) || 0) + 1;
@@ -417,6 +498,9 @@ export async function executeTool(state, name, args, runtime) {
     if (currency) result.currency = currency;
     if (result.apartments) {
       state.extras.lastSearchNotFound = false;
+      state.extras.offerFeedbackDone = false;
+      state.extras.awaitingOfferFeedback = false;
+      state.extras.lastOfferRejected = false;
       runtime.lastSearchCount = result.apartments.length;
       runtime.searchedThisTurn = true;
       const n = result.apartments.length;
@@ -578,7 +662,52 @@ export async function executeTool(state, name, args, runtime) {
   }
 
   if (name === 'qualify_lead') {
-    const category = String(a.category || '');
+    let category = String(a.category || '');
+    if (
+      category === 'short_term'
+      && (state.extras?.shortTermAccepted || Number(state.period) >= 1)
+    ) {
+      return {
+        ok: false,
+        error: 'short_term_accepted',
+        category: state.category,
+        agentInstruction:
+          'Client already accepted 30+ days. Do not qualify short_term. Use sharing (room) or target/supertarget and continue qualify questions.',
+      };
+    }
+    if (state.extras?.days_to_checkin == null) {
+      const fromDate = daysToCheckinFromMoveInDate(
+        state.routingMoveInDate || state.savedMoveInDate || a.move_in_date,
+      );
+      if (fromDate != null) {
+        state.extras.days_to_checkin = fromDate;
+      }
+    }
+    if (a.budget != null && Number(a.budget) > 0) state.budget = Number(a.budget);
+    const days = state.extras?.days_to_checkin;
+    const budget = Number(state.budget);
+    if (
+      Number.isFinite(budget)
+      && budget > 0
+      && days != null
+      && Number(days) <= 1
+      && !['sharing', 'short_term', 'ejari', 'non_target', 'postponed'].includes(category)
+    ) {
+      const classified = classifyBudgetTarget({
+        price: budget,
+        types: Array.isArray(a.types) && a.types.length ? a.types.map(Number) : state.types,
+        area: Array.isArray(a.area) ? a.area : state.area,
+        period: a.period != null ? Number(a.period) : state.period,
+        days_to_checkin: Number(days),
+        move_in_date: state.routingMoveInDate || state.savedMoveInDate,
+        exclude_ids: state.excludeIds,
+      }, loadApartments(portalId));
+      if (classified.category === 'out_of_budget') {
+        category = 'out_of_budget';
+      } else if (classified.category === 'supertarget') {
+        category = 'supertarget';
+      }
+    }
     if (state.extras?.tenantIssue && category !== 'non_target') {
       return {
         ok: false,
@@ -604,6 +733,21 @@ export async function executeTool(state, name, args, runtime) {
           : `Unit ${state.unitNumber} is in focus (lookup=${state.unitLookupStatus || 'pending'}). Do not switch to sharing/private_apartment/postponed. If not_found — search_apartments with known budget/period/move-in for alternatives.`,
       };
     }
+    if (
+      category === 'postponed'
+      && !isPostponedMoveIn(
+        state.routingMoveInDate || state.savedMoveInDate,
+        state.extras?.postponedFromDate,
+      )
+    ) {
+      return {
+        ok: false,
+        error: 'move_in_not_postponed',
+        category: state.category,
+        agentInstruction:
+          'Client move-in is before postponed_from_date. Do not qualify postponed. Continue main search/qualify with known filters.',
+      };
+    }
     if (category === 'sharing' && isCatalogRoomType(state)) {
       return {
         ok: false,
@@ -625,7 +769,6 @@ export async function executeTool(state, name, args, runtime) {
       const normalized = normalizeMoveInDate(a.move_in_date);
       if (normalized) state.routingMoveInDate = normalized;
     }
-    if (a.budget != null) state.budget = Number(a.budget);
     if (a.period != null) state.period = Number(a.period);
     if (Array.isArray(a.area)) state.area = a.area.map(String);
     if (!state.apartmentType) state.apartmentType = resolveApartmentType(state);
@@ -661,6 +804,18 @@ export async function executeTool(state, name, args, runtime) {
       : (botDbId ? await loadScenarioNames(botDbId) : null);
     const next = String(a.scenario || a.name || '');
     if (
+      next === 'short_term'
+      && (state.extras?.shortTermAccepted || Number(state.period) >= 1)
+    ) {
+      return {
+        ok: false,
+        activeScenario: state.activeScenario,
+        error: 'short_term_accepted',
+        agentInstruction:
+          'Client already accepted 30+ days. Do not activate short_term. Continue with sharing (room) or main qualify/search.',
+      };
+    }
+    if (
       isUnitInFocus(state)
       && (next === 'sharing' || next === 'private_apartment' || next === 'postponed')
     ) {
@@ -680,6 +835,21 @@ export async function executeTool(state, name, args, runtime) {
         error: 'catalog_room_type',
         agentInstruction:
           'Client asked for catalog Single/Ensuite room. Stay on main and call search_apartments — do not activate sharing.',
+      };
+    }
+    if (
+      next === 'postponed'
+      && !isPostponedMoveIn(
+        state.routingMoveInDate || state.savedMoveInDate,
+        state.extras?.postponedFromDate,
+      )
+    ) {
+      return {
+        ok: false,
+        activeScenario: state.activeScenario,
+        error: 'move_in_not_postponed',
+        agentInstruction:
+          'Client move-in is before postponed_from_date. Do not activate postponed. Continue main: search/ask missing filters.',
       };
     }
     const activated = activateScenario(state, next || null, allowed);
@@ -725,14 +895,16 @@ export async function executeTool(state, name, args, runtime) {
   if (name === 'set_move_in_date') {
     if (a.dealId) state.dealId = String(a.dealId);
     if (a.contactId) state.contactId = String(a.contactId);
+    const resolvedMoveIn = resolveMoveInDateInput(a.move_in_date, {
+      daysToCheckin: state.extras?.days_to_checkin,
+    });
     if (!state.dealId && !crmWritesAllowed(state) && !a.contactId && !state.contactId) {
       if (state.extras?.sandbox) {
-        const normalized = normalizeMoveInDate(a.move_in_date);
-        if (!normalized) {
+        if (!resolvedMoveIn) {
           return { ok: false, error: 'invalid_move_in_date', move_in_date: String(a.move_in_date || '') };
         }
-        state.savedMoveInDate = normalized;
-        state.routingMoveInDate = normalized;
+        state.savedMoveInDate = resolvedMoveIn;
+        state.routingMoveInDate = resolvedMoveIn;
         if (isCatalogUnitConfirmed(state)) {
           const hit = ensureUnitCatalogLookup(state);
           if (hit) buildUnitQuote(state, hit);
@@ -748,12 +920,11 @@ export async function executeTool(state, name, args, runtime) {
       }
       return { ok: false, skipped: true, reason: 'dealId required' };
     }
-    const normalizedMoveIn = normalizeMoveInDate(a.move_in_date);
-    if (!normalizedMoveIn) {
+    if (!resolvedMoveIn) {
       return { ok: false, error: 'invalid_move_in_date', move_in_date: String(a.move_in_date || '') };
     }
-    state.savedMoveInDate = normalizedMoveIn;
-    state.routingMoveInDate = normalizedMoveIn;
+    state.savedMoveInDate = resolvedMoveIn;
+    state.routingMoveInDate = resolvedMoveIn;
     if (isCatalogUnitConfirmed(state)) {
       const hit = ensureUnitCatalogLookup(state);
       if (hit) buildUnitQuote(state, hit);
@@ -844,7 +1015,17 @@ export async function executeTool(state, name, args, runtime) {
     const guarded = guardMakeAnswer(state, text, runtime);
     if (!guarded.ok) return { ...guarded };
     // One client bubble per turn — last make_answer wins (stops duplicate spam).
-    if (guarded.text) runtime.pendingAnswers = [guarded.text];
+    if (guarded.text) {
+      runtime.pendingAnswers = [guarded.text];
+      rememberShownCatalogFromText(state, guarded.text);
+      if (
+        state.activeScenario === 'short_term'
+        || state.category === 'short_term'
+        || /(?:минимальн\p{L}*\s+срок|minimum\s+stay|30\s*days|от\s*30)/iu.test(guarded.text)
+      ) {
+        state.extras.shortTermNoticeSent = true;
+      }
+    }
     return { ok: true };
   }
 

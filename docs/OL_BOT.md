@@ -8,8 +8,9 @@
 - Tenant: `portal_id` на bots / apartments / chats / settings / templates / scope_tools; порталы `ae`/`hk`/`tr` в `portals` (+ `site_url`: colife.ae / colife.hk)
 - Templates / scope_tools / settings / chats scoped по `bot_id` (+ `portal_id`)
 - Sales AE (`colife-rentals`, portal `ae`, 43591 / линия 35)
-- Sales HK (`colife-hong-kong`, portal `hk`, 47785 / линия 37): свой Main/scenarios/tools/skills в админке, HKD, `postponed_from_date=2027-04-01`, handbook+`field_mapping`+`crm_webhook` в `ol_bot_settings`; сценарии включают `short_term` (минимум 30 дней → Main / отказ → non_target)
-- Settings per bot: `catalog_source` (`colife_ae` / `colife_hk`), `crm_webhook`, `field_mapping` (в т.ч. `currency`), `handbook_crm`, `handbook_areas`, `scenario_keys` / `skill_keys` / `tool_keys`, `postponed_from_date`
+- Sales HK (`colife-hong-kong`, portal `hk`, 47785 / линия 37): свой Main/scenarios/tools/skills в админке, HKD, handbook+`field_mapping`+`crm_webhook` в `ol_bot_settings`; сценарии включают `short_term` (минимум 30 дней → Main / отказ → non_target)
+- Settings per bot: `catalog_source` (`colife_ae` / `colife_hk`), `crm_webhook`, `field_mapping` (в т.ч. `currency`), `handbook_crm`, `handbook_areas`, `scenario_keys` / `skill_keys` / `tool_keys`
+- Postponed threshold: формула `сегодня + 4 месяца + 1 день` (не setting в админке)
 - Новый бот через UI стартует с пустыми шаблонами в БД и явным `portal_code`
 - Admin: `/ol-bot/bots` — регистрация Bitrix BOT_ID + бейдж портала/site_url; switcher на Templates / Analytics / Sandbox
 - Node: один процесс, worker Map по slug; poll только `enabled=1`
@@ -66,7 +67,7 @@
 - Instructions / scenarios / skills / tool schemas / memory → `ol_bot_template_versions`
 - Scope tool bindings → `ol_bot_scope_tools`
 - Handbook CRM/areas → `ol_bot_settings.handbook_crm` / `handbook_areas`
-- `config/ol-bot.js` — search/classify knobs + default `postponedFromDate` (per-bot override: `postponed_from_date`)
+- `config/ol-bot.js` — search/classify knobs
 - Routing: `hydrateStateFromText` + `ROUTES` / `categories.js`; allowed scenarios from `scenario_keys`
 - Apartments via search tools / `ol_bot_apartments` (без JSON dump на диск)
 - `field_mapping.currency` → `extras.currency` в ответах search/get_apartment
@@ -77,7 +78,8 @@
 - `main` / `scenario:*` / `memory` / `shared_preamble` — шаги и тон для LLM
 - **`skill:client_notices`** — все клиентские canned-фразы: `greeting`, `handoff`, `tenant`, `short_term`, `postponed`, `goodbye`, `fallback`, `attachment`, `ask_*`, `unit_*`, `ask_residents`, `btn_operator`
 - **`skill:runtime_gates`** — описание code-gates для сотрудников (раздел «Гейты»); не подмешивается в LLM
-- Settings: `postponed_from_date`, `catalog_url`, `catalog_source`, `ai_model`, `scenario_keys`, handbook, CRM mapping
+- Settings: `catalog_url`, `catalog_source`, `ai_model`, `scenario_keys`, handbook, CRM mapping
+- Postponed: код `computePostponedFromDate()` = сегодня+4мес+1день; в notices `{postponedFromDate}`
 - Scope tools галочки (какие tools видит модель); schema description
 
 **Только код (исполнение гейтов / предикаты):**
@@ -86,7 +88,13 @@
 - Tool handlers в `tools.js`
 - При смене логики гейта обновить и `skill:runtime_gates` (один текст в админке)
 
-Ранние пути без LLM (текст из notices): bare greeting, tenant, short_term, postponed, wantsOperator handoff, attachment ask.
+Ранние пути без LLM (текст из notices): opening greeting (`needsOpeningGreeting`), tenant, short_term, postponed, wantsOperator handoff, attachment ask.
+
+**Debounce входящих:** `MESSAGE_DEBOUNCE_MS` (дефолт 30000). Каждое новое сообщение сбрасывает таймер; после тишины тексты склеиваются в один пакет. Live Bitrix — всегда. Sandbox UI шлёт `debounce:true` + `/sandbox/pull` (можно слать 2+ сообщений подряд). Smoke/e2e — без debounce.
+
+**Языки HK:** sticky `en|ru|yue` (кантонский, письменный Traditional Chinese). CJK → `yue`; notices `### yue` (fallback `en`). AE по-прежнему `en|ru`.
+
+**Sandbox UI:** BBCode `[url=…]…[/url]` и голые `https://` рендерятся кликабельными ссылками (`formatSandboxBodyHtml`); в Bitrix по-прежнему BBCode.
 Новый skill кроме `robot_message` / `operator_summary` / `client_notices` сам не подключится (`runtime_gates` — только описание в админке).
 `OlBotBotSettingsSeeder`: `skill_keys` для всех ботов + HK `scenario_keys` / `catalog_url` / пустые scope-tools; тела шаблонов не трогает.
 

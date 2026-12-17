@@ -12,3 +12,38 @@ test('formats apartment list with newlines and BBCode links', () => {
   assert.match(out, /\n\nРассматриваете/);
   assert.equal(out.includes(']('), false);
 });
+
+test('wraps bare https URLs in Bitrix BBCode', () => {
+  const out = sanitizeClientText(
+    'Смотрите каталог: https://colife.hk/catalog Можете заехать раньше?',
+  );
+  assert.match(out, /\[url=https:\/\/colife\.hk\/catalog\]https:\/\/colife\.hk\/catalog\[\/url\]/);
+});
+
+test('does not double-wrap already BBCode URLs', () => {
+  const out = sanitizeClientText(
+    'See [url=https://colife.hk/catalog]https://colife.hk/catalog[/url] please',
+  );
+  assert.equal(
+    out,
+    'See [url=https://colife.hk/catalog]https://colife.hk/catalog[/url] please',
+  );
+  assert.equal((out.match(/\[url=/gi) || []).length, 1);
+});
+
+test('repairs nested broken apartment BBCode links', () => {
+  const raw =
+    'Here are some studios nearby: [url=https://colife.hk/tproduct/328909883953-studio-21-mui-fong-street-sai-ying-pun.][url=https://colife.hk/tproduct/328909883953-studio-21-mui-fong-street-sai-ying-pun[/url]https://colife.hk/tproduct/328909883953-studio-21-mui-fong-street-sai-ying-pun[/url[/url]] (HKD 23,900/mo) and [url=https://colife.hk/tproduct/950566345633-studio-kam-hei-mansion-central.][url=https://colife.hk/tproduct/950566345633-studio-kam-hei-mansion-central[/url]https://colife.hk/tproduct/950566345633-studio-kam-hei-mansion-central[/url[/url]] (HKD 24,500/mo). When would you like to move in?';
+  const out = sanitizeClientText(raw);
+  assert.equal((out.match(/\[url=/gi) || []).length, 2);
+  assert.match(
+    out,
+    /\[url=https:\/\/colife\.hk\/tproduct\/328909883953-studio-21-mui-fong-street-sai-ying-pun\]https:\/\/colife\.hk\/tproduct\/328909883953-studio-21-mui-fong-street-sai-ying-pun\[\/url\]/,
+  );
+  assert.match(
+    out,
+    /\[url=https:\/\/colife\.hk\/tproduct\/950566345633-studio-kam-hei-mansion-central\]https:\/\/colife\.hk\/tproduct\/950566345633-studio-kam-hei-mansion-central\[\/url\]/,
+  );
+  assert.equal(out.includes('[/url[/url]]'), false);
+  assert.equal(out.includes('pun.]'), false);
+});

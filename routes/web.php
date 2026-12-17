@@ -145,6 +145,7 @@ Route::middleware([RedirectLocalhost::class])->group(function () {
             Route::post('/templates/model', [OlBotTemplateController::class, 'updateModel'])->name('templates.model');
             Route::post('/templates/{version}/activate', [OlBotTemplateController::class, 'activate'])->whereNumber('version')->name('templates.activate');
             Route::post('/sandbox/turn', [OlBotSandboxController::class, 'turn'])->name('sandbox.turn');
+            Route::post('/sandbox/pull', [OlBotSandboxController::class, 'pull'])->name('sandbox.pull');
             Route::post('/sandbox/reset', [OlBotSandboxController::class, 'reset'])->name('sandbox.reset');
         });
 

@@ -4,9 +4,14 @@ import { createDialogState } from '../lib/state.js';
 import {
   activateScenario,
   clampToOneQuestion,
+  clampToMaxQuestions,
   enrichStateForLeave,
   hydrateStateFromText,
+  computePostponedFromDate,
   isBareGreeting,
+  needsOpeningGreeting,
+  greetingIntroOnly,
+  mergeOpeningGreeting,
   isPostponedMoveIn,
   languageSourceText,
   looksLikeNonTarget,
@@ -165,11 +170,11 @@ test('sharing lead cannot search or get apartment min_price', async () => {
 });
 
 test('postponed threshold and unit availability fit', () => {
-  assert.equal(isPostponedMoveIn('15-05-2027'), true);
-  assert.equal(isPostponedMoveIn('15-03-2027'), false);
-  assert.equal(isPostponedMoveIn('01-04-2027', '2027-04-01'), false);
-  assert.equal(isPostponedMoveIn('02-04-2027', '2027-04-01'), true);
-  assert.equal(isPostponedMoveIn('15-12-2026', '2026-12-10'), true);
+  assert.equal(computePostponedFromDate(new Date(2026, 11, 17)), '2027-04-18');
+  assert.equal(isPostponedMoveIn('15-05-2027', '2027-04-18'), true);
+  assert.equal(isPostponedMoveIn('15-03-2027', '2027-04-18'), false);
+  assert.equal(isPostponedMoveIn('18-04-2027', '2027-04-18'), false);
+  assert.equal(isPostponedMoveIn('19-04-2027', '2027-04-18'), true);
   assert.equal(unitFitsMoveIn('2026-11-30', '23-11-2026').fits, false);
   assert.equal(unitFitsMoveIn('2026-11-20', '23-11-2026').fits, true);
   assert.equal(unitFitsMoveIn('', '23-11-2026').known, false);
@@ -293,6 +298,24 @@ test('bare greeting and RU type titles in prepareClientAnswer', () => {
   assert.equal(isBareGreeting('привет'), true);
   assert.equal(isBareGreeting('Hello!'), true);
   assert.equal(isBareGreeting('привет, ищу студию'), false);
+  const open = createDialogState();
+  assert.equal(needsOpeningGreeting(open, 'привет'), true);
+  assert.equal(needsOpeningGreeting(open, 'ищу квартиру'), true);
+  assert.equal(needsOpeningGreeting(open, 'Looking for an apartment'), true);
+  open.routingMoveInDate = '01-01-2027';
+  assert.equal(needsOpeningGreeting(open, 'ищу квартиру'), true);
+  assert.equal(
+    greetingIntroOnly('Здравствуйте! Спасибо, что обратились в Colife! 😊 Когда вы планируете заехать?'),
+    'Здравствуйте! Спасибо, что обратились в Colife! 😊',
+  );
+  assert.equal(
+    mergeOpeningGreeting('Здравствуйте! Спасибо!', 'Минимальный срок — 30 дней. Подходит?'),
+    'Здравствуйте! Спасибо!\n\nМинимальный срок — 30 дней. Подходит?',
+  );
+  assert.equal(
+    mergeOpeningGreeting('Здравствуйте! Спасибо!', 'Здравствуйте! Спасибо!\n\nУже с intro'),
+    'Здравствуйте! Спасибо!\n\nУже с intro',
+  );
   const out = prepareClientAnswer(
     'Single Room in Kennedy Town looks good. Ensuite Room too?',
     'ru',
@@ -300,6 +323,78 @@ test('bare greeting and RU type titles in prepareClientAnswer', () => {
   assert.match(out, /личная комната/i);
   assert.match(out, /комната с санузлом/i);
   assert.doesNotMatch(out, /Single Room/i);
+});
+
+test('на 2 недели is short_term even with room request', () => {
+  assert.equal(looksLikeShortTerm('ищу комнату на 2 недели, заезжаю послезавтра'), true);
+  assert.equal(looksLikeRoomRequest('ищу комнату на 2 недели'), true);
+  const state = createDialogState();
+  hydrateStateFromText(state, 'ищу комнату на 2 недели, заезжаю послезавтра', {
+    postponedFromDate: '2027-04-18',
+  });
+  assert.equal(state.activeScenario, 'short_term');
+  assert.equal(state.apartmentType, 'room');
+  assert.equal(state.period, 0.5);
+  assert.equal(needsOpeningGreeting(state, 'ищу комнату на 2 недели, заезжаю послезавтра'), false);
+});
+
+test('short_term yes keeps room type and exits to sharing', () => {
+  const state = createDialogState();
+  hydrateStateFromText(state, 'ищу комнату на 2 недели, заезжаю послезавтра', {
+    postponedFromDate: '2027-04-18',
+  });
+  assert.equal(state.activeScenario, 'short_term');
+  assert.equal(state.apartmentType, 'room');
+  state.activeScenario = 'short_term';
+  state.category = 'short_term';
+  hydrateStateFromText(state, 'да', { postponedFromDate: '2027-04-18' });
+  assert.equal(state.period, 1);
+  assert.equal(state.apartmentType, 'room');
+  assert.equal(state.activeScenario, 'sharing');
+  assert.equal(state.category, 'sharing');
+  assert.equal(state.extras.shortTermAccepted, true);
+  assert.equal(state.extras.shortTermNoticeSent, true);
+  hydrateStateFromText(state, '17000', { postponedFromDate: '2027-04-18' });
+  assert.notEqual(state.activeScenario, 'short_term');
+  assert.equal(state.budget, 17000);
+});
+
+test('short_term not re-routed after accept when transcript has weeks', () => {
+  const state = createDialogState();
+  hydrateStateFromText(state, 'ищу комнату на 2 недели, заезжаю послезавтра', {
+    postponedFromDate: '2027-04-18',
+  });
+  hydrateStateFromText(state, 'да', { postponedFromDate: '2027-04-18' });
+  hydrateStateFromText(state, 'на месяц', { postponedFromDate: '2027-04-18' });
+  assert.equal(state.extras.shortTermAccepted, true);
+  assert.notEqual(state.activeScenario, 'short_term');
+  hydrateStateFromText(state, 'комнату', { postponedFromDate: '2027-04-18' });
+  hydrateStateFromText(state, '17000', { postponedFromDate: '2027-04-18' });
+  assert.notEqual(state.activeScenario, 'short_term');
+  assert.equal(state.period, 1);
+});
+
+test('room type still set when short_term already active', () => {
+  const state = createDialogState();
+  state.activeScenario = 'short_term';
+  state.category = 'short_term';
+  hydrateStateFromText(state, 'ищу комнату на 2 недели, заезжаю послезавтра', {
+    postponedFromDate: '2027-04-18',
+  });
+  assert.equal(state.apartmentType, 'room');
+});
+
+test('ищу квартиру sets whole-apartment type and skips room ask', () => {
+  const state = createDialogState();
+  hydrateStateFromText(state, 'привет! ищу квартиру');
+  assert.equal(state.apartmentType, 'apartment');
+  hydrateStateFromText(state, 'через 2 недели на 3 месяца', {
+    postponedFromDate: '2027-04-01',
+  });
+  assert.equal(state.period, 3);
+  assert.notEqual(state.activeScenario, 'postponed');
+  hydrateStateFromText(state, 'квартиру');
+  assert.equal(state.apartmentType, 'apartment');
 });
 
 test('HK single/ensuite room is catalog search, not sharing', async () => {
@@ -325,6 +420,19 @@ test('clampToOneQuestion keeps a single ask', () => {
   const clamped = clampToOneQuestion(multi);
   assert.equal((clamped.match(/[?？]/g) || []).length, 1);
   assert.equal(/\n\s*2[\).:]/.test(clamped), false);
-  assert.match(prepareClientAnswer(multi), /\?/);
-  assert.equal((prepareClientAnswer(multi).match(/[?？]/g) || []).length, 1);
+});
+
+test('prepareClientAnswer allows up to two qualify asks', () => {
+  const multi =
+    'To help me find options, could you please tell me:\n1. When are you planning to move in?\n2. What type of apartment?\n3. What is your budget?';
+  const two = clampToMaxQuestions(multi, 2);
+  assert.equal((two.match(/[?？]/g) || []).length, 2);
+  assert.match(two, /1\.\s*When/);
+  assert.match(two, /2\.\s*What type/);
+  assert.doesNotMatch(two, /3\.\s*What is your budget/);
+  const prepared = prepareClientAnswer(multi);
+  assert.equal((prepared.match(/[?？]/g) || []).length, 2);
+  const compound =
+    'Когда планируете заехать и на какой срок? Какой тип жилья и бюджет в месяц?';
+  assert.equal((prepareClientAnswer(compound).match(/[?？]/g) || []).length, 2);
 });

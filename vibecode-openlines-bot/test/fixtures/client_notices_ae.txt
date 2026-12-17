@@ -68,6 +68,12 @@ How long are you planning to stay?
 ### en
 When would you like to check in?
 
+## ask_offer_feedback
+### ru
+Что именно не подходит в этом варианте — район, цена или что-то другое?
+### en
+What doesn’t work for you in this option — the area, the price, or something else?
+
 ## ask_adjust
 ### ru
 Уточните, пожалуйста, бюджет или срок аренды — и я подберу варианты.

@@ -23,7 +23,7 @@
  * @property {number[]} excludeIds
  * @property {string[]} shownLinks
  * @property {string[]} transcript
- * @property {'en'|'ru'|null} language
+ * @property {'en'|'ru'|'yue'|null} language
  * @property {boolean} terminalAPendingLeave
  * @property {number} attachmentAskCount
  * @property {number} searchAttempts

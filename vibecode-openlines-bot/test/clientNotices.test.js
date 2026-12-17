@@ -23,6 +23,8 @@ test('parse and render HK client_notices sections', () => {
     }).includes('https://colife.hk/catalog'),
     true,
   );
+  assert.equal(renderClientNotice(map, 'ask_offer_feedback', 'ru').includes('район'), true);
+  assert.equal((renderClientNotice(map, 'ask_offer_feedback', 'ru').match(/\?/g) || []).length, 1);
   assert.equal(renderClientNotice(map, 'continue_known', 'ru').includes('известным'), true);
   assert.equal((renderClientNotice(map, 'continue_known', 'ru').match(/\?/g) || []).length, 0);
   assert.equal(
@@ -37,6 +39,22 @@ test('parse and render HK client_notices sections', () => {
     true,
   );
   assert.throws(() => renderClientNotice(map, 'missing', 'ru'));
+});
+
+test('yue notices parse and fall back to en when missing', () => {
+  const body = [
+    '## greeting',
+    '### en',
+    'Hello HK',
+    '### yue',
+    '你好 HK',
+    '## handoff',
+    '### en',
+    'Connecting',
+  ].join('\n');
+  const map = parseClientNotices(body);
+  assert.equal(renderClientNotice(map, 'greeting', 'yue'), '你好 HK');
+  assert.equal(renderClientNotice(map, 'handoff', 'yue'), 'Connecting');
 });
 
 test('AE tenant notice keeps support contacts', () => {

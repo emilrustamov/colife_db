@@ -27,6 +27,7 @@ import {
 } from './analytics.js';
 import {
   detectLang,
+  detectLangFromTranscript,
   localizeCatalogType,
   parseModelReply,
   shouldHandleMessageEvent,
@@ -39,17 +40,22 @@ import {
   hydrateStateFromText,
   freeClientText,
   hydrateStateFromTranscript,
-  isBareGreeting,
+  computePostponedFromDate,
   isPostponedMoveIn,
   isRobotOnlyMessage,
   languageSourceText,
   loadScenarioNames,
+  needsOpeningGreeting,
+  greetingIntroOnly,
+  mergeOpeningGreeting,
+  openingGreetingHasKnownSlots,
+  isBareGreeting,
   looksLikeRobotTemplate,
   prepareClientAnswer,
 } from './scenarios.js';
 import { applyCatalogUnitToState, findByUnitNumber } from './tools.js';
 import { getAiModel, getBotSetting } from './settings.js';
-import olBotConfig from '../config/ol-bot.js';
+import { createMessageDebouncer, mergeDebouncedTexts } from './messageDebounce.js';
 import {
   chatCompletions,
   getEvents,
@@ -125,10 +131,22 @@ function secFromMs(ms) {
 async function forceCatalogSearchIfNeeded(attemptMessages, runtime, state, step) {
   if (runtime.forcedSearch || runtime.searchedThisTurn) return false;
   if (!searchFiltersReady(state)) return false;
-  if (Number(state.searchAttempts) > 0) return false;
-  if ((state.shownLinks || []).length) return false;
   if (step >= 5) return false;
   if (state.handedOff || runtime.pendingHandoff) return false;
+  const lastUser = (() => {
+    const lines = Array.isArray(state.transcript) ? state.transcript : [];
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = String(lines[i] || '');
+      if (line.startsWith('User: ')) return line.slice(6);
+    }
+    return '';
+  })();
+  const rejectNeedsNext = Boolean(state.extras?.offerFeedbackDone)
+    && (state.shownLinks || []).length > 0
+    && !state.extras?.lastSearchNotFound;
+  const firstSearchNeeded = !(Number(state.searchAttempts) > 0)
+    && !(state.shownLinks || []).length;
+  if (!firstSearchNeeded && !rejectNeedsNext) return false;
   if (
     state.unitLookupStatus === 'not_found'
     && isPostponedMoveIn(
@@ -232,6 +250,61 @@ function pushAnalysis(analysis, type, title, durationSec, content) {
 }
 
 /**
+ * Sticky reply language for this turn (never invent EN from digits-only input).
+ *
+ * @param {import('./state.js').DialogState} state
+ * @param {string} text
+ * @returns {'en'|'ru'|'yue'}
+ */
+function resolveReplyLang(state, text) {
+  return state.language
+    || detectLang(text)
+    || detectLangFromTranscript(state.transcript)
+    || 'en';
+}
+
+/**
+ * Early canned replies skip the LLM loop — still fill lastTurn for sandbox analysis.
+ *
+ * @param {import('./state.js').DialogState} state
+ * @param {number} started
+ * @param {string} reply
+ * @param {string} tag
+ * @returns {void}
+ */
+function markEarlyClientTurn(state, started, reply, tag) {
+  const elapsed = Math.round((Date.now() - started) / 1000);
+  /** @type {object[]} */
+  const analysis = [];
+  pushAnalysis(analysis, 'explanation', 'Explanation of the result', 0, tag);
+  const text = String(reply || '');
+  if (text) {
+    pushAnalysis(analysis, 'dialog', 'Dialog', null, text.slice(0, 2000));
+  }
+  state.extras = state.extras || {};
+  state.extras.lastTurn = {
+    reply: text,
+    meta: {
+      model: null,
+      category: state.category,
+      scenario: state.activeScenario,
+      analysis,
+      safety_tag: tag,
+      slots_end: slotsSnapshot(state),
+      filters: {
+        budget: state.budget,
+        period: state.period,
+        types: state.types,
+        area: state.area,
+        routingMoveInDate: state.routingMoveInDate,
+      },
+    },
+    response_sec: elapsed,
+    handedOff: Boolean(state.handedOff),
+  };
+}
+
+/**
  * @typedef {object} BotConfig
  * @property {string} apiKey
  * @property {number|string} botId
@@ -260,6 +333,9 @@ export function createBotWorker(config) {
   let currentModel = defaultModel;
   const pollMs = config.pollMs || 3000;
   const catalogRefreshMs = config.catalogRefreshMs || 60 * 60 * 1000;
+  const messageDebounceMs = config.messageDebounceMs != null
+    ? Math.max(0, Number(config.messageDebounceMs) || 0)
+    : Math.max(0, Number(process.env.MESSAGE_DEBOUNCE_MS || 30000) || 0);
   const lineId = config.openlineId != null && String(config.openlineId) !== ''
     ? String(config.openlineId)
     : null;
@@ -270,9 +346,7 @@ export function createBotWorker(config) {
    * @returns {Promise<{ postponedFromDate: string, catalogUrl: string }>}
    */
   async function liveBotConfig() {
-    const postponedFromDate = String(
-      await getBotSetting(botDbId, 'postponed_from_date', config.postponedFromDate || olBotConfig.postponedFromDate),
-    ).trim();
+    const postponedFromDate = computePostponedFromDate();
     const catalogUrlDefault = catalogSource === 'colife_hk'
       ? 'https://colife.hk/catalog'
       : 'https://colife.ae/catalog';
@@ -302,13 +376,56 @@ export function createBotWorker(config) {
    * @param {Record<string, string|number|null|undefined>} [vars]
    * @returns {Promise<string>}
    */
+  /**
+   * Human-readable postponed threshold for client notices.
+   *
+   * @param {string} raw
+   * @param {string|null|undefined} lang
+   * @returns {string}
+   */
+  function formatPostponedDateLabel(raw, lang) {
+    const s = String(raw || '').trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return s;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (!(y > 0 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return s;
+    if (lang === 'ru') {
+      const months = [
+        'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+        'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
+      ];
+      return `${d} ${months[mo - 1]} ${y}`;
+    }
+    const months = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    return `${d} ${months[mo - 1]} ${y}`;
+  }
+
   async function clientNotice(key, lang, vars = {}) {
     const live = await liveBotConfig();
     return renderClientNotice(await noticesMap(), key, lang, {
       catalogUrl: live.catalogUrl,
-      postponedFromDate: live.postponedFromDate,
+      postponedFromDate: formatPostponedDateLabel(live.postponedFromDate, lang),
       ...vars,
     });
+  }
+
+  /**
+   * First client-facing reply in a dialog always starts with greeting intro.
+   *
+   * @param {import('./state.js').DialogState} state
+   * @param {string} lang
+   * @param {string} body
+   * @returns {Promise<string>}
+   */
+  async function ensureClientOpening(state, lang, body) {
+    if (state.introduced) return String(body || '').trim();
+    const intro = greetingIntroOnly(await clientNotice('greeting', lang));
+    return mergeOpeningGreeting(intro, body);
   }
 
   /**
@@ -552,14 +669,106 @@ export function createBotWorker(config) {
     }).catch(() => {});
   }
 
+  const messageDebouncer = createMessageDebouncer({
+    delayMs: messageDebounceMs,
+    /**
+     * @param {string} dialogId
+     * @param {Array<{ text: string, event: object }>} parts
+     */
+    async onFlush(dialogId, parts) {
+      const mergedText = mergeDebouncedTexts(parts);
+      const last = parts[parts.length - 1]?.event || {};
+      const data = last.data || {};
+      const message = { ...(data.message || {}), text: mergedText };
+      const event = {
+        ...last,
+        data: {
+          ...data,
+          message,
+          chat: data.chat || { dialogId },
+        },
+      };
+      const state = store.get(dialogId);
+      if (String(dialogId).startsWith('sandbox:')) {
+        state.extras = state.extras || {};
+        state.extras.sandbox = true;
+        state.extras.sandboxOut = [];
+        state.extras.lastTurn = null;
+      }
+      await processIncomingMessage(event, { debounceParts: parts.length });
+      if (String(dialogId).startsWith('sandbox:')) {
+        await finalizeSandboxFlush(dialogId, mergedText, parts.length);
+      }
+    },
+  });
+
   /**
-   * @param {object} event
+   * Persist sandbox flush and push into pull queue for the UI.
+   *
+   * @param {string} dialogId
+   * @param {string} userText
+   * @param {number} partsCount
+   * @returns {Promise<object>}
    */
-  async function handleMessage(event) {
-    const data = event.data || {};
+  async function finalizeSandboxFlush(dialogId, userText, partsCount) {
+    const state = store.get(dialogId);
+    const chatId = String(dialogId).replace(/^sandbox:[^:]+:/, 'sandbox-') || `sandbox-${Date.now()}`;
+    const last = state.extras?.lastTurn || {};
+    const out = Array.isArray(state.extras?.sandboxOut) ? state.extras.sandboxOut : [];
+    const reply = String(last.reply || out.join('\n') || '').trim();
+    const payload = {
+      ok: true,
+      bot: botSlug,
+      reply,
+      meta: last.meta || null,
+      response_sec: last.response_sec ?? null,
+      handedOff: Boolean(state.handedOff || last.handedOff),
+      userText,
+      parts: partsCount,
+      state: {
+        category: state.category,
+        scenario: state.activeScenario,
+        language: state.language,
+        budget: state.budget,
+        period: state.period,
+        types: state.types,
+        area: state.area,
+        unitNumber: state.unitNumber,
+      },
+    };
+    try {
+      await persistSandboxTurn({
+        botId: botDbId,
+        portalId,
+        chatId,
+        dialogId,
+        userText,
+        reply,
+        responseSec: last.response_sec ?? null,
+        meta: last.meta || null,
+        category: state.category || null,
+        tags: state.activeScenario || null,
+        escalated: Boolean(state.handedOff || last.handedOff),
+      });
+    } catch (err) {
+      console.error('persistSandboxTurn failed', { chatId, error: err?.message || err });
+    }
+    state.extras = state.extras || {};
+    if (!Array.isArray(state.extras.sandboxPullQueue)) state.extras.sandboxPullQueue = [];
+    state.extras.sandboxPullQueue.push(payload);
+    return payload;
+  }
+
+  /**
+   * Live Bitrix path: idle debounce (~30s), reset on each new message, then one reply.
+   *
+   * @param {object} event
+   * @returns {Promise<void>|void}
+   */
+  function handleMessage(event) {
+    const data = event?.data || {};
     const message = data.message || {};
     const dialogId = data.chat?.dialogId;
-    const chatId = data.chat?.id;
     const text = String(message.text || '').trim();
     if (!dialogId) return;
 
@@ -568,6 +777,24 @@ export function createBotWorker(config) {
       ? `m:${messageId}`
       : `d:${dialogId}:${text}:${message.date || ''}`;
     if (markProcessed(dedupeKey)) return;
+
+    if (String(dialogId).startsWith('sandbox:') || messageDebounceMs <= 0) {
+      return processIncomingMessage(event, { debounceParts: 1 });
+    }
+    return messageDebouncer.enqueue(String(dialogId), { text, event });
+  }
+
+  /**
+   * @param {object} event
+   * @param {{ debounceParts?: number }} [opts]
+   */
+  async function processIncomingMessage(event, opts = {}) {
+    const data = event.data || {};
+    const message = data.message || {};
+    const dialogId = data.chat?.dialogId;
+    const chatId = data.chat?.id;
+    const text = String(message.text || '').trim();
+    if (!dialogId) return;
 
     const state = store.get(dialogId);
     const live = await ensureBotExtras(state);
@@ -583,14 +810,16 @@ export function createBotWorker(config) {
 
     const started = Date.now();
     const m = metricsFor(dialogId, chatId);
-    m.messages += 1;
+    const parts = Number(opts.debounceParts);
+    m.messages += Number.isFinite(parts) && parts > 0 ? parts : 1;
 
     if (!text) {
       state.attachmentAskCount += 1;
       const lang = state.language || 'en';
       if (state.attachmentAskCount === 1) {
-        const ask = await clientNotice('attachment', lang);
+        const ask = await ensureClientOpening(state, lang, await clientNotice('attachment', lang));
         await deliver(dialogId, state, { message: ask, keyboard: await operatorKeyboard() });
+        state.introduced = true;
         return;
       }
       await runTerminal(dialogId, chatId, state, 'A', 'attachment_unreadable');
@@ -602,7 +831,9 @@ export function createBotWorker(config) {
     if (switchTo) {
       state.language = switchTo;
     } else if (!state.language) {
-      state.language = langText ? detectLang(langText) : 'en';
+      state.language = detectLang(langText || '')
+        || detectLangFromTranscript(state.transcript)
+        || 'en';
     }
     state.transcript.push(`User: ${text}`);
     if (state.transcript.length > 40) state.transcript.splice(0, state.transcript.length - 40);
@@ -694,14 +925,16 @@ export function createBotWorker(config) {
 
     const operatorAsk = looksLikeRobotTemplate(text) ? freeClientText(text) : text;
     if (wantsOperator(operatorAsk)) {
-      const notify = await clientNotice('handoff', state.language || detectLang(text));
+      const lang = resolveReplyLang(state, text);
+      const notify = await ensureClientOpening(state, lang, await clientNotice('handoff', lang));
+      state.introduced = true;
       await runTerminal(dialogId, chatId, state, 'A', 'requested_by_user', notify);
       return;
     }
 
     if (state.extras?.tenantIssue) {
-      const lang = state.language || detectLang(text);
-      const notice = await clientNotice('tenant', lang);
+      const lang = resolveReplyLang(state, text);
+      const notice = await ensureClientOpening(state, lang, await clientNotice('tenant', lang));
       await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
       state.transcript.push(`Bot: ${notice}`);
       state.introduced = true;
@@ -713,13 +946,17 @@ export function createBotWorker(config) {
       state.activeScenario === 'short_term'
       && state.extras?.routedByCode
       && !state.extras?.shortTermNoticeSent
+      && !state.extras?.shortTermAccepted
+      && !(Number(state.period) >= 1)
     ) {
-      const lang = state.language || detectLang(text);
-      const notice = await clientNotice('short_term', lang);
+      const lang = resolveReplyLang(state, text);
+      const notice = await ensureClientOpening(state, lang, await clientNotice('short_term', lang));
       await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
       state.transcript.push(`Bot: ${notice}`);
       state.extras.shortTermNoticeSent = true;
       state.introduced = true;
+      m.responses.push(Math.round((Date.now() - started) / 1000));
+      markEarlyClientTurn(state, started, notice, 'early_short_term_notice');
       return;
     }
 
@@ -732,16 +969,18 @@ export function createBotWorker(config) {
       )
       && !state.extras?.unitMissFarNoticeSent
     ) {
-      const lang = state.language || detectLang(text);
+      const lang = resolveReplyLang(state, text);
       const postponed = await clientNotice('postponed', lang);
       const prefix = lang === 'ru'
         ? `Юнит ${state.unitNumber} сейчас недоступен. `
         : `Unit ${state.unitNumber} is currently unavailable. `;
-      const notice = `${prefix}${postponed}`;
+      const notice = await ensureClientOpening(state, lang, `${prefix}${postponed}`);
       await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
       state.transcript.push(`Bot: ${notice}`);
       state.extras.unitMissFarNoticeSent = true;
       state.introduced = true;
+      m.responses.push(Math.round((Date.now() - started) / 1000));
+      markEarlyClientTurn(state, started, notice, 'early_unit_miss_far_notice');
       return;
     }
 
@@ -750,33 +989,38 @@ export function createBotWorker(config) {
       && state.extras?.routedByCode
       && !state.extras?.postponedNoticeSent
     ) {
-      const lang = state.language || detectLang(text);
-      const notice = await clientNotice('postponed', lang);
+      const lang = resolveReplyLang(state, text);
+      const notice = await ensureClientOpening(state, lang, await clientNotice('postponed', lang));
       await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
       state.transcript.push(`Bot: ${notice}`);
       state.extras.postponedNoticeSent = true;
       state.introduced = true;
+      m.responses.push(Math.round((Date.now() - started) / 1000));
+      markEarlyClientTurn(state, started, notice, 'early_postponed_notice');
       return;
     }
 
     const userTurns = state.transcript.filter((line) => String(line).startsWith('User: ')).length;
-    if (
-      userTurns <= 1
-      && isBareGreeting(text)
-      && !state.budget
-      && !state.unitNumber
-      && !state.activeScenario
-      && !state.routingMoveInDate
-      && !(Number(state.period) > 0)
-      && !(Array.isArray(state.types) && state.types.length)
-      && !state.residents
-    ) {
-      const lang = state.language || detectLang(text);
+    if (userTurns <= 1 && needsOpeningGreeting(state, text)) {
+      const lang = resolveReplyLang(state, text);
       const greeting = await clientNotice('greeting', lang);
-      await deliver(dialogId, state, { message: greeting, keyboard: await operatorKeyboard() });
-      state.transcript.push(`Bot: ${greeting}`);
-      state.introduced = true;
-      return;
+      const bareHi = isBareGreeting(text) && !openingGreetingHasKnownSlots(state);
+      if (bareHi) {
+        await deliver(dialogId, state, { message: greeting, keyboard: await operatorKeyboard() });
+        state.transcript.push(`Bot: ${greeting}`);
+        state.introduced = true;
+        m.responses.push(Math.round((Date.now() - started) / 1000));
+        markEarlyClientTurn(state, started, greeting, 'early_greeting_notice');
+        return;
+      }
+      const intro = greetingIntroOnly(greeting);
+      if (intro) {
+        await deliver(dialogId, state, { message: intro, keyboard: await operatorKeyboard() });
+        state.transcript.push(`Bot: ${intro}`);
+        state.introduced = true;
+        m.responses.push(Math.round((Date.now() - started) / 1000));
+        markEarlyClientTurn(state, started, intro, 'early_greeting_intro');
+      }
     }
 
     if (!state.statusConnected) {
@@ -1010,19 +1254,28 @@ export function createBotWorker(config) {
       );
     }
     instructionParts.push([
-      `Reply language for this turn: ${state.language === 'ru' ? 'Russian' : 'English'} only.`,
+      `Reply language for this turn: ${
+        state.language === 'ru'
+          ? 'Russian'
+          : state.language === 'yue'
+            ? 'Cantonese (written Traditional Chinese, Hong Kong)'
+            : 'English'
+      } only.`,
       'Routing is applied in code into Dialog state (activeScenario/category). Follow the active scenario template; do not re-route against state.',
       'When quoting a catalog unit, use availableFrom and priceForPeriod/matchedPeriodLabel from catalog facts or tool result. If period is known — quote that band only; otherwise list every priceVariants band. Never invent prices or pick the cheapest by default.',
       'Catalog = apartments only. Sharing/room: no search/get_min_price; qualify_lead(sharing) → terminal A. Single/Ensuite (types 10/11) are catalog — search, never sharing.',
       'Do not re-introduce if Dialog history already has a Bot line. Never re-ask fields already set in Dialog state.',
       'Client text only via make_answer (or short plain final). No chain-of-thought.',
+      'Do not call search_apartments before monthly budget is known (except catalog unit in focus). Qualification order: move_in → period → type → budget → search.',
+      'Move-in today/tomorrow + stated budget: qualify_lead(supertarget) if budget meets catalog minimum; if budget is below catalog min → qualify_lead(out_of_budget) instead (never force ST on a too-low budget).',
       'If budget+period known and not sharing: search_apartments before “no options” / handoff (unless terminal A/B).',
       'After search: N options each with link; if N=1 do not say several/a few.',
+      'Client rejected an offered unit (нет / not suitable): first ask ONE question what does not fit (area, price, type, or something else); after the answer search_apartments with exclude_ids of ALL already shown apartments; never re-offer the same unit twice; keep offering until not_found; then one flex → search again; only then leave_chat.',
       'Handoff gate: not_found → one flex → search_apartments again → only then leave_chat/notify. Empty catalog may leave immediately.',
       'Do not leave_chat while category is empty/no_information and no options were sent — search or continue the active scenario first.',
-      'Hard limit: at most ONE question mark in make_answer this turn. Never 1./2./3. questionnaires.',
-      'Hard limit: make_answer must not echo or judge the client utterance (no «понятно/завтра срочно/отлично» openers); go straight to the next missing question or instructed action.',
-      'Bare Yes/Да without unit context → short hello + one move-in question only.',
+      'Qualify fast: ask ALL still-missing of move_in / period / type / budget in ONE client message (compound OK). At most TWO question marks; never 1./2./3. three-item questionnaires. Skip fields already in Dialog state. Area is never asked. After search offers: at most one closing question.',
+      'Hard limit: make_answer must not echo or judge the client utterance (no «понятно/завтра срочно/отлично» openers); go straight to the next missing question(s) or instructed action.',
+      'Bare Yes/Да without unit context → short hello + move-in (and other missing qualify fields if useful) only.',
     ].join(' '));
     const system = instructionParts.filter(Boolean).join('\n\n');
 
@@ -1160,7 +1413,7 @@ export function createBotWorker(config) {
       }
     }
     if (aiError) {
-      finalText = await clientNotice('fallback', state.language || detectLang(text));
+      finalText = await clientNotice('fallback', resolveReplyLang(state, text));
       runtime.pendingHandoff = { mode: 'A', reason: `ai_error:${aiError.message}` };
       pushAnalysis(runtime.analysis, 'explanation', 'Explanation of the result', 0, `ai_error: ${aiError.message}`);
       pushLog({ question: text, answer: finalText, handedOff: true, error: aiError.message, dialogId });
@@ -1173,7 +1426,12 @@ export function createBotWorker(config) {
 
     /** @type {string[]} */
     const sentAnswers = [];
-    for (const answer of runtime.pendingAnswers) {
+    const replyLang = resolveReplyLang(state, text);
+    for (let i = 0; i < runtime.pendingAnswers.length; i += 1) {
+      let answer = runtime.pendingAnswers[i];
+      if (i === 0 && !state.introduced) {
+        answer = await ensureClientOpening(state, replyLang, answer);
+      }
       await deliver(dialogId, state, {
         message: answer,
         keyboard: await operatorKeyboard(),
@@ -1196,10 +1454,13 @@ export function createBotWorker(config) {
       }
       if (parsed.scenario) state.activeScenario = parsed.scenario;
       const guarded = guardMakeAnswer(state, parsed.answer || '', runtime);
-      const answer = guarded.ok
+      let answer = guarded.ok
         ? prepareClientAnswer(guarded.text, state.language)
         : '';
       if (answer) {
+        if (!state.introduced) {
+          answer = await ensureClientOpening(state, replyLang, answer);
+        }
         await deliver(dialogId, state, {
           message: answer,
           keyboard: await operatorKeyboard(),
@@ -1225,7 +1486,7 @@ export function createBotWorker(config) {
       && !state.handedOff
       && !state.terminalAPendingLeave
     ) {
-      const lang = state.language || detectLang(text);
+      const lang = resolveReplyLang(state, text);
       let notice = '';
       let safetyTag = 'empty_reply_safety';
       let reaskKey = null;
@@ -1233,10 +1494,20 @@ export function createBotWorker(config) {
         notice = await clientNotice('tenant', lang);
         runtime.pendingHandoff = { mode: 'A', reason: 'tenant_issue' };
         safetyTag = 'tenant_empty_reply_safety';
-      } else if (state.activeScenario === 'short_term') {
+      } else if (
+        state.activeScenario === 'short_term'
+        && !state.extras?.shortTermAccepted
+        && !(Number(state.period) >= 1)
+      ) {
         notice = await clientNotice('short_term', lang);
         safetyTag = 'short_term_empty_reply_safety';
-      } else if (state.activeScenario === 'postponed') {
+      } else if (
+        state.activeScenario === 'postponed'
+        && isPostponedMoveIn(
+          state.routingMoveInDate || state.savedMoveInDate,
+          live.postponedFromDate,
+        )
+      ) {
         notice = await clientNotice('postponed', lang);
         safetyTag = 'postponed_empty_reply_safety';
       } else if (state.unitLookupStatus === 'found' && state.unitNumber) {
@@ -1288,7 +1559,10 @@ export function createBotWorker(config) {
           safetyTag = 'unit_empty_reply_safety';
         }
       } else if (handoffSearchGate(state)) {
-        reaskKey = nextMissingQualifyNoticeKey(state);
+        const gate = handoffSearchGate(state);
+        reaskKey = gate?.error === 'offer_feedback_required'
+          ? 'ask_offer_feedback'
+          : nextMissingQualifyNoticeKey(state);
         notice = await clientNotice(reaskKey, lang);
         safetyTag = 'search_gate_empty_reply_safety';
       } else if (!state.introduced) {
@@ -1297,7 +1571,9 @@ export function createBotWorker(config) {
       } else {
         const emptyGate = assertHandoffAllowed(state, 'empty_reply');
         if (emptyGate) {
-          reaskKey = nextMissingQualifyNoticeKey(state);
+          reaskKey = emptyGate.error === 'offer_feedback_required'
+            ? 'ask_offer_feedback'
+            : nextMissingQualifyNoticeKey(state);
           notice = await clientNotice(reaskKey, lang);
           safetyTag = `empty_reply_blocked:${emptyGate.error}`;
         } else {
@@ -1308,6 +1584,9 @@ export function createBotWorker(config) {
       }
       runtime.reaskKey = reaskKey;
       runtime.safetyTag = safetyTag;
+      if (!state.introduced && safetyTag !== 'greeting_empty_reply_safety') {
+        notice = await ensureClientOpening(state, lang, notice);
+      }
       await deliver(dialogId, state, {
         message: notice,
         keyboard: await operatorKeyboard(),
@@ -1531,75 +1810,86 @@ export function createBotWorker(config) {
 
   /**
    * Safe sandbox turn: same AI pipeline, no Bitrix/CRM writes; transcript saved with is_sandbox.
+   * With debounce=true waits quiet period like live Bitrix (returns queued; UI pulls reply).
    *
    * @param {string} sessionId
    * @param {string} text
+   * @param {{ debounce?: boolean }} [opts]
    * @returns {Promise<object>}
    */
-  async function handleSandboxTurn(sessionId, text) {
+  async function handleSandboxTurn(sessionId, text, opts = {}) {
     const sid = String(sessionId || '').trim() || 'default';
     const dialogId = `sandbox:${botSlug}:${sid}`;
     const chatId = `sandbox-${sid}`;
     const state = store.get(dialogId);
     await ensureBotExtras(state);
     state.extras.sandbox = true;
-    state.extras.sandboxOut = [];
-    state.extras.lastTurn = null;
+    if (!Array.isArray(state.extras.sandboxPullQueue)) state.extras.sandboxPullQueue = [];
     const userText = String(text || '');
     const event = {
       type: 'ONIMBOTV2MESSAGEADD',
-      eventId: `sandbox-${botSlug}-${sid}-${Date.now()}`,
+      eventId: `sandbox-${botSlug}-${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       data: {
         bot: { id: botId },
         chat: { id: chatId, dialogId },
         message: {
-          id: `sandbox-msg-${Date.now()}`,
+          id: `sandbox-msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           text: userText,
           authorId: 1,
           date: new Date().toISOString(),
         },
       },
     };
-    await handleMessage(event);
-    const out = Array.isArray(state.extras.sandboxOut) ? state.extras.sandboxOut : [];
-    const last = state.extras.lastTurn || {};
-    const reply = String(last.reply || out.join('\n') || '').trim();
-    try {
-      await persistSandboxTurn({
-        botId: botDbId,
-        portalId,
-        chatId,
-        dialogId,
-        userText,
-        reply,
-        responseSec: last.response_sec ?? null,
-        meta: last.meta || null,
-        category: state.category || null,
-        tags: state.activeScenario || null,
-        escalated: Boolean(state.handedOff || last.handedOff),
-      });
-    } catch (err) {
-      console.error('persistSandboxTurn failed', { chatId, error: err?.message || err });
-      throw err;
+
+    const useDebounce = opts.debounce === true && messageDebounceMs > 0;
+    if (!useDebounce) {
+      state.extras.sandboxOut = [];
+      state.extras.lastTurn = null;
+      await processIncomingMessage(event, { debounceParts: 1 });
+      const payload = await finalizeSandboxFlush(dialogId, userText, 1);
+      return {
+        ...payload,
+        sessionId: sid,
+        queued: false,
+        debounce_ms: 0,
+      };
     }
+
+    messageDebouncer.enqueue(dialogId, { text: userText, event });
+    const st = messageDebouncer.status(dialogId);
     return {
       ok: true,
       bot: botSlug,
       sessionId: sid,
-      reply,
-      meta: last.meta || null,
-      response_sec: last.response_sec ?? null,
-      handedOff: Boolean(state.handedOff || last.handedOff),
-      state: {
-        category: state.category,
-        scenario: state.activeScenario,
-        language: state.language,
-        budget: state.budget,
-        period: state.period,
-        types: state.types,
-        area: state.area,
-        unitNumber: state.unitNumber,
-      },
+      queued: true,
+      pending: st.pending,
+      flushing: st.flushing,
+      debounce_ms: messageDebounceMs,
+    };
+  }
+
+  /**
+   * Pull completed sandbox turns after debounce flush.
+   *
+   * @param {string} sessionId
+   * @returns {object}
+   */
+  function handleSandboxPull(sessionId) {
+    const sid = String(sessionId || '').trim() || 'default';
+    const dialogId = `sandbox:${botSlug}:${sid}`;
+    const state = store.get(dialogId);
+    state.extras = state.extras || {};
+    if (!Array.isArray(state.extras.sandboxPullQueue)) state.extras.sandboxPullQueue = [];
+    const turns = state.extras.sandboxPullQueue.splice(0);
+    const st = messageDebouncer.status(dialogId);
+    return {
+      ok: true,
+      bot: botSlug,
+      sessionId: sid,
+      turns,
+      pending: st.pending,
+      flushing: st.flushing,
+      debounce_ms: messageDebounceMs,
     };
   }
 
@@ -1611,10 +1901,24 @@ export function createBotWorker(config) {
   function resetSandbox(sessionId) {
     const sid = String(sessionId || '').trim() || 'default';
     const dialogId = `sandbox:${botSlug}:${sid}`;
+    messageDebouncer.clear(dialogId);
     store.clear(dialogId);
     return { ok: true, bot: botSlug, sessionId: sid };
   }
 
-  return { start, pollOnce, handleMessage, handleSandboxTurn, resetSandbox, store, botSlug, botDbId, botId };
+  return {
+    start,
+    pollOnce,
+    handleMessage,
+    processIncomingMessage,
+    handleSandboxTurn,
+    handleSandboxPull,
+    resetSandbox,
+    store,
+    botSlug,
+    botDbId,
+    botId,
+    messageDebounceMs,
+  };
 }
 

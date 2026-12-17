@@ -66,6 +66,49 @@ export function wantsBookingHandoff(text) {
 }
 
 /**
+ * Client rejected the last offered apartment(s) and wants other options.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeOfferReject(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (wantsOperator(t)) return false;
+  if (/^(нет|не+т|no|nope|nah)([.!?,]|$)(\s|$)/i.test(t)) return true;
+  if (
+    /не\s+подход|не\s+нрав|не\s+интерес|другой\s+вариант|ещё\s+вариант|еще\s+вариант|следующие?\s+вариант|next\s+option|another\s+(one|option|apartment|unit)|other\s+option|not\s+(for\s+me|suitable|interested)|too\s+(expensive|small|far|big)/i.test(t)
+  ) {
+    return true;
+  }
+  if (/^(не\s+хочу|не\s+буду|отказ)([.!?,]|$)/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Reject message already names what does not fit (price / area / type / …).
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasOfferRejectReason(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (
+    /цена|бюджет|дорог|дешев|район|локац|располож|площад|метраж|этаж|вид|шум|тип|студи|спальн|комнат|single|ensuite|price|budget|expensive|cheap|area|district|location|far|near|size|small|big|floor|view|noise|type|studio|bedroom|layout|другой\s+район|another\s+area/i.test(t)
+  ) {
+    return true;
+  }
+  if (
+    /покажи\s+друг|show\s+(me\s+)?(other|more|next)|любой\s+друг|всё\s+равно|все\s+равно|doesn'?t\s+matter|whatever\s+else/i.test(t)
+  ) {
+    return true;
+  }
+  if (looksLikeOfferReject(t) && t.length >= 18) return true;
+  return false;
+}
+
+/**
  * @param {object} event
  * @returns {boolean}
  */
@@ -108,10 +151,31 @@ export function parseModelReply(content) {
 
 /**
  * @param {string} text
- * @returns {'en'|'ru'}
+ * @returns {'en'|'ru'|'yue'|null} null when text has no language letters (digits/punctuation only)
  */
 export function detectLang(text) {
-  return /[а-яё]/i.test(String(text || '')) ? 'ru' : 'en';
+  const t = String(text || '');
+  if (/[\u3400-\u9FFF\uF900-\uFAFF]/.test(t)) return 'yue';
+  if (/[а-яё]/i.test(t)) return 'ru';
+  if (/[a-z]/i.test(t)) return 'en';
+  return null;
+}
+
+/**
+ * Infer sticky reply language from prior user transcript lines.
+ *
+ * @param {string[]|null|undefined} transcript
+ * @returns {'en'|'ru'|'yue'|null}
+ */
+export function detectLangFromTranscript(transcript) {
+  if (!Array.isArray(transcript)) return null;
+  for (let i = transcript.length - 1; i >= 0; i -= 1) {
+    const line = String(transcript[i] || '');
+    if (!line.startsWith('User: ')) continue;
+    const hit = detectLang(line.slice(6));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 const CATALOG_TYPE_RU = [

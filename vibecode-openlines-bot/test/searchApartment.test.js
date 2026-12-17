@@ -7,9 +7,11 @@ import {
   extractDaysToCheckin,
   extractSearchArgs,
   getPriceToCheck,
+  moveInDateFromDays,
   normalizeMoveInDate,
   parseIsoDate,
   periodCoveredByLadder,
+  resolveMoveInDateInput,
   searchApartments,
   unitFitsMoveIn,
 } from '../lib/searchApartment.js';
@@ -93,6 +95,39 @@ test('searchApartments returns up to 3 and supports exclude_ids', () => {
     sample,
   );
   assert.equal(second.apartments[0].apartment.apartmentId, 2);
+});
+
+test('extractApartmentIdsFromUrl handles HK and AE tproduct links', async () => {
+  const { extractApartmentIdsFromUrl, mergeSearchExcludeIds, rememberShownCatalogFromText } =
+    await import('../lib/searchApartment.js');
+  assert.deepEqual(
+    extractApartmentIdsFromUrl('https://colife.hk/tproduct/328909883953-studio-sai-ying-pun'),
+    [328909883953],
+  );
+  assert.deepEqual(
+    extractApartmentIdsFromUrl(
+      'https://colife.ae/catalog/tproduct/605208928-177383254123-studio-vitality-residence-jvc',
+    ),
+    [177383254123],
+  );
+  const state = { excludeIds: [1], shownLinks: ['https://colife.hk/tproduct/328909883953-studio-x'] };
+  assert.deepEqual(mergeSearchExcludeIds(state, { exclude_ids: [] }).sort(), [1, 328909883953]);
+  rememberShownCatalogFromText(state, 'see https://colife.ae/catalog/tproduct/605208928-177383254123-studio-x');
+  assert.ok(state.excludeIds.includes(177383254123));
+});
+
+test('searchApartments never returns a unit already in exclude_links', () => {
+  const again = searchApartments(
+    {
+      area: ['JVC'],
+      types: [0],
+      price: 7000,
+      exclude_ids: [],
+      exclude_links: ['https://colife.ae/catalog/tproduct/1'],
+    },
+    sample,
+  );
+  assert.ok((again.apartments || []).every((row) => row.apartment.apartmentId !== 1));
 });
 
 test('search can find yearly longterm by area/type', () => {
@@ -353,9 +388,30 @@ test('normalizeMoveInDate resolves tomorrow/сегодня relative words', () =
   const now = new Date();
   const expectedToday = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`;
   assert.equal(today, expectedToday);
-  assert.equal(normalizeMoveInDate('asap please'), null);
-  assert.equal(normalizeMoveInDate('in 3 days'), null);
+  assert.equal(normalizeMoveInDate('asap please'), expectedToday);
+  assert.equal(normalizeMoveInDate('in 3 days'), moveInDateFromDays(3));
+  assert.equal(normalizeMoveInDate('через 2-3 недели'), moveInDateFromDays(21));
   assert.match(String(normalizeMoveInDate('next week')), /^\d{2}-\d{2}-\d{4}$/);
+});
+
+test('resolveMoveInDateInput keeps hydrate days when model past absolute date', () => {
+  const expected = moveInDateFromDays(21);
+  assert.equal(
+    resolveMoveInDateInput('2026-05-26', { daysToCheckin: 21 }),
+    expected,
+  );
+  assert.equal(
+    resolveMoveInDateInput('2026-06-11', { daysToCheckin: 14 }),
+    moveInDateFromDays(14),
+  );
+  assert.equal(resolveMoveInDateInput('через 2-3 недели'), expected);
+  const future = new Date();
+  future.setMonth(future.getMonth() + 6);
+  const futureIso = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, '0')}-${String(future.getDate()).padStart(2, '0')}`;
+  assert.equal(
+    resolveMoveInDateInput(futureIso, { daysToCheckin: 21 }),
+    normalizeMoveInDate(futureIso),
+  );
 });
 
 test('searchApartments quotes band price when period known', () => {
@@ -419,13 +475,21 @@ test('classify_budget_target target vs out_of_budget', () => {
   );
   assert.equal(oob.category, 'out_of_budget');
 
-  // Urgent window still OOB when budget is below absolute catalog min (no flex).
+  // Today/tomorrow: OOB when budget is below absolute catalog min (no flex).
   const urgentOob = classifyBudgetTarget(
     { price: 4000, days_to_checkin: 0, exclude_ids: [] },
     sample,
   );
   assert.equal(urgentOob.category, 'out_of_budget');
   assert.equal(urgentOob.min_price, 5499);
+
+  // Today/tomorrow + budget OK → always supertarget even without exact match.
+  const urgentSt = classifyBudgetTarget(
+    { area: ['Mars'], types: [0], price: 20000, days_to_checkin: 1, exclude_ids: [] },
+    sample,
+  );
+  assert.equal(urgentSt.category, 'supertarget');
+  assert.equal(urgentSt.hasMatch, false);
 
   const oobForMonth = classifyBudgetTarget(
     { price: 6000, days_to_checkin: 10, period: 1, exclude_ids: [] },

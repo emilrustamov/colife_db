@@ -332,6 +332,7 @@ async function runScenario(item) {
     model,
     pollMs: 60_000,
     catalogRefreshMs: 24 * 60 * 60 * 1000,
+    messageDebounceMs: 0,
   });
   const dialogId = `e2e-${item.scenario}-${Date.now()}`;
   const state = worker.store.get(dialogId);
