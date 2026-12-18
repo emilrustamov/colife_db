@@ -7,7 +7,6 @@ import FunctionsPicker from './components/FunctionsPicker.vue';
 import InstructionEditor from './components/InstructionEditor.vue';
 import ModelPicker from './components/ModelPicker.vue';
 import BotSwitcher from '../components/BotSwitcher.vue';
-import GatesCallout from './components/GatesCallout.vue';
 import TemplatesSubnav from './components/TemplatesSubnav.vue';
 import VersionHistory from './components/VersionHistory.vue';
 
@@ -45,7 +44,6 @@ const keyHistory = computed(() =>
             <BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/templates/main" />
         </div>
         <TemplatesSubnav section="main" />
-        <GatesCallout />
 
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">

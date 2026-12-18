@@ -1,5 +1,5 @@
 <script setup>
-import { useForm, usePage } from '@inertiajs/vue3';
+import { Link, useForm, usePage } from '@inertiajs/vue3';
 import { computed, watch } from 'vue';
 import { useOlBotI18n } from '../../composables/useOlBotI18n';
 
@@ -109,7 +109,14 @@ const save = () => {
                         <path d="M6.2 11.4 2.8 8l1.1-1.1 2.3 2.3 5-5L12.3 5.3z" />
                     </svg>
                 </span>
-                {{ toolLabel(tool) }}
+                <span>{{ toolLabel(tool) }}</span>
+                <Link
+                    :href="`/ol-bot/templates/tools/${tool}`"
+                    class="text-[10px] underline decoration-ink-muted/40 underline-offset-2 hover:text-brand hover:decoration-brand"
+                    @click.stop
+                >
+                    {{ t('open') }}
+                </Link>
             </label>
         </div>
     </div>

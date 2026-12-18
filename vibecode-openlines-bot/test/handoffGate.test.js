@@ -150,6 +150,90 @@ test('search_apartments requires budget before first offer', async () => {
   assert.equal(state.searchAttempts || 0, 0);
 });
 
+test('apartment intent searches studio–3BR pool; specific 3br stays [3]', async () => {
+  setApartmentsCache(sample, 1);
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  state.budget = 20000;
+  state.period = 1;
+  state.apartmentType = 'apartment';
+  state.types = [];
+  state.routingMoveInDate = '18-12-2026';
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  await executeTool(
+    state,
+    'search_apartments',
+    { price: 20000, period: 1, types: [0], move_in_date: '18-12-2026' },
+    runtime,
+  );
+  assert.deepEqual(state.types, [0, 1, 2, 3]);
+
+  const three = createDialogState();
+  three.extras.portalId = 1;
+  three.budget = 40000;
+  three.period = 1;
+  three.apartmentType = '3_bedroom';
+  three.types = [3];
+  three.routingMoveInDate = '18-12-2026';
+  await executeTool(
+    three,
+    'search_apartments',
+    { price: 40000, period: 1, types: [0, 1, 2, 3], move_in_date: '18-12-2026' },
+    runtime,
+  );
+  assert.deepEqual(three.types, [3]);
+
+  const oob = createDialogState();
+  oob.extras.portalId = 1;
+  oob.budget = 20000;
+  oob.period = 1;
+  oob.apartmentType = 'apartment';
+  oob.category = 'out_of_budget';
+  oob.activeScenario = 'out_of_budget';
+  oob.types = [2];
+  oob.routingMoveInDate = '18-12-2026';
+  await executeTool(
+    oob,
+    'search_apartments',
+    { price: 20000, period: 1, types: [2], move_in_date: '18-12-2026' },
+    runtime,
+  );
+  assert.deepEqual(oob.types, [2]);
+
+  const offer = await import('../lib/answerGuard.js').then((m) => m.guardMakeAnswer(
+    state,
+    'Here are some options:\n- Single Room, Jordan - 9520\nDo any work?',
+    { searchedThisTurn: true, lastSearchCount: 3 },
+  ));
+  assert.equal(offer.ok, false);
+  assert.equal(offer.error, 'apartment_only_no_room');
+});
+
+test('search_apartments keeps Matches only from min on apartment not_found', async () => {
+  setApartmentsCache(sample, 1);
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  state.budget = 1000;
+  state.period = 1;
+  state.types = [0];
+  state.apartmentType = 'apartment';
+  state.routingMoveInDate = '18-12-2026';
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const miss = await executeTool(
+    state,
+    'search_apartments',
+    { area: ['JVC'], types: [0], price: 1000, period: 1 },
+    runtime,
+  );
+  assert.equal(miss.error, 'not_found');
+  assert.match(miss.agentInstruction || '', /Do NOT hand off yet|Matches only from/i);
+  assert.match(miss.agentInstruction || '', /whole apartment|do NOT suggest room/i);
+  assert.doesNotMatch(
+    miss.agentInstruction || '',
+    /No matches for current filters\. In make_answer first state/i,
+  );
+});
+
 test('search_apartments keeps shown units excluded even if model clears exclude_ids', async () => {
   setApartmentsCache(sample, 1);
   const state = createDialogState();

@@ -25,6 +25,15 @@ const AREA_ASK_RE =
 const GOODBYE_RE =
   /хорошего дня|всего доброго|до свидания|спасибо за обращение|have a (great|nice|good) day|thank you for (reaching|contacting|your interest)|goodbye|all the best|приятного дня/i;
 
+const POSTPONED_NOTICE_RE =
+  /бронирован\p{L}*\s+становится\s+доступн|booking becomes available|можете ли заехать раньше|can you move in before|максимум за\s*3-4\s*месяц|2–3\s*недел/iu;
+
+const EMPTY_SEARCH_EXPLAIN_RE =
+  /не\s+нашёл|не\s+нашел|не\s+нашл|нет\s+(?:подход|свободн|вариант)|(?:don'?t|do not)\s+have\s+(?:any\s+)?(?:apartments?|options?|units?)|no (?:matching |suitable |available )?options?|couldn'?t find|could not find|nothing (?:available|matched|found)|no apartments?\b|по\s+этим\s+(?:параметр|фильтр)|for (?:your |these )?filters|at (?:your )?budget|на\s+ваш\s+бюджет|сейчас нет|currently (?:no|not)|unavailable for|minimum (?:price|in (?:our |the )?catalog)|каталог\w*\s+минимум|минимум\s+в\s+каталог/i;
+
+const ROOM_PUSH_RE =
+  /\bshared\s+apartment\b|\bsharing\b|\bsingle\s*room\b|\bensuite(?:\s+room)?\b|look(?:ing)? for a room|room in a (?:shared|coliving)|комнат[ауы]\s+в\s+(?:шеринг|sharing)|совместн\w*\s+квартир|подселен/i;
+
 const REASK_PATTERNS = [
   {
     field: 'period',
@@ -34,12 +43,12 @@ const REASK_PATTERNS = [
   {
     field: 'budget',
     has: (s) => Number(s.budget) > 0,
-    re: /what('?s| is) your (monthly )?budget|какой.*бюджет|бюджет в месяц|how much.*(budget|pay|spend)|confirm.{0,20}budget|подтверд\w*.{0,20}бюджет|increase your budget|raise (your )?budget|увелич\w*\s+бюджет/i,
+    re: /what('?s| is) your (monthly )?budget|какой\s+у\s+вас\s+бюджет|бюджет в месяц|how much.*(pay|spend)|confirm.{0,20}budget|подтверд\w*.{0,20}бюджет/i,
   },
   {
     field: 'move_in',
     has: (s) => Boolean(s.routingMoveInDate || s.savedMoveInDate || s.extras?.days_to_checkin != null),
-    re: /when (would you|do you|are you).*(check in|move in)|когда.*(заезд|заехать|переезд)|move-?in date|дата заезда|confirm.{0,24}(?:move-?in|check-?in|date)|подтверд\w*.{0,24}(?:заезд|дат)/i,
+    re: /when (would you|do you|are you).*(check in|move in)|когда.*(заезд|заехать|переезд)|(?<!different |another |later |earlier |other |new |смен\w* |друг\w* )move-?in date|(?<!друг\w* |смен\w* )дата заезда|confirm.{0,24}(?:move-?in|check-?in|date)|подтверд\w*.{0,24}(?:заезд|дат)/i,
   },
   {
     field: 'type',
@@ -418,6 +427,20 @@ export function guardMakeAnswer(state, text, runtime = null) {
     };
   }
 
+  if (
+    state.extras?.postponedNoticeSent
+    && (state.activeScenario === 'postponed' || state.category === 'postponed' || state.extras?.postponedKeepFar)
+    && POSTPONED_NOTICE_RE.test(t)
+  ) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'postponed_notice_repeat',
+      agentInstruction:
+        'postponed notice already sent. Do NOT repeat skill:client_notices#postponed. Follow scenario step 6: if client refuses earlier move-in («нет») — warm goodbye + leave_chat / terminal A (handoff). If client accepts earlier date — exit to Main. If asks price only — say prices cannot be predicted yet (no goodbye).',
+    };
+  }
+
   if (state.extras?.tenantIssue || state.extras?.housingBreakageHint) {
     if (
       /(?:заезд|заехать|дата заезда|move-?in|check-?in|бюджет|budget|на какой срок|how long|how many months|продолжим подбор|подбер)/i.test(t)
@@ -492,13 +515,18 @@ export function guardMakeAnswer(state, text, runtime = null) {
   }
 
   const oob = state.activeScenario === 'out_of_budget' || state.category === 'out_of_budget';
-  if (oob && state.extras?.oobMinQuoted && !state.extras?.oobGapTold) {
+  const sharingFlex = state.activeScenario === 'sharing'
+    || state.category === 'sharing'
+    || state.apartmentType === 'room';
+  let oobGapMentioned = false;
+  if (oob && state.extras?.oobMinQuoted && !state.extras?.oobGapTold && !sharingFlex) {
     const min = Number(state.extras?.lastMinPrice);
     const budget = Number(state.budget);
     if (Number.isFinite(min) && Number.isFinite(budget) && budget > 0 && min > budget) {
       const gap = Math.round(min - budget);
-      const mentions = t.includes(String(gap)) || t.includes(String(min));
-      if (!mentions) {
+      const compact = t.replace(/[\s,\u00a0]/g, '');
+      oobGapMentioned = compact.includes(String(gap)) || compact.includes(String(min));
+      if (!oobGapMentioned) {
         return {
           ok: false,
           blocked: true,
@@ -507,14 +535,47 @@ export function guardMakeAnswer(state, text, runtime = null) {
             `Out of budget: tell the catalog minimum ${min} and that the client needs +${gap} on the budget (or flex date/type). Include the numbers in make_answer.`,
         };
       }
-      state.extras.oobGapTold = true;
     }
+  }
+
+  if (
+    state.apartmentType === 'apartment'
+    && ROOM_PUSH_RE.test(t)
+  ) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'apartment_only_no_room',
+      agentInstruction:
+        'Client asked for a whole apartment (not a room). Do not suggest sharing/room. After empty search: state that no apartment matched the filters, then ONE flex among area / move-in / apartment type (studio–3BR) / budget — keep apartment, not room.',
+    };
+  }
+
+  const emptyExplained = EMPTY_SEARCH_EXPLAIN_RE.test(t) || oobGapMentioned;
+  if (
+    state.extras?.lastSearchNotFound
+    && (runtime?.searchedThisTurn || state.extras?.lastSearchNotFound)
+    && /[?？]/.test(t)
+    && !emptyExplained
+  ) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'empty_search_reason_required',
+      agentInstruction:
+        'Search returned no options. First say clearly that nothing matched the current filters (budget/type/date), then ask ONE flex question. Do not jump to alternatives without stating why.',
+    };
   }
 
   const reask = detectKnownFieldReask(state, t);
   if (reask) {
     const shortTermPeriodAsk = reask === 'period' && state.activeScenario === 'short_term';
-    if (!shortTermPeriodAsk) {
+    const flexAfterEmpty = Boolean(state.extras?.lastSearchNotFound)
+      && ['budget', 'move_in', 'period', 'type'].includes(reask)
+      && /increase|raise|higher|увелич|поднят|выше|гибк|flex|different|another|later|earlier|other|смен|измен|друг(ой|ая|ое|ие)|позднее|раньше/i.test(
+        t,
+      );
+    if (!shortTermPeriodAsk && !flexAfterEmpty) {
       return {
         ok: false,
         blocked: true,
@@ -547,6 +608,10 @@ export function guardMakeAnswer(state, text, runtime = null) {
     t = t
       .replace(PLURAL_OPTIONS_RE, 'an option')
       .replace(PLURAL_OPTIONS_RU_RE, '$1один вариант');
+  }
+
+  if (oobGapMentioned) {
+    state.extras.oobGapTold = true;
   }
 
   return { ok: true, text: t };

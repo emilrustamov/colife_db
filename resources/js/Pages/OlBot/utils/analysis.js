@@ -82,5 +82,6 @@ export function hasAnalysis(meta) {
     if (meta.thinking) return true;
     if (Array.isArray(meta.tools) && meta.tools.length) return true;
     if (meta.filters && Object.keys(meta.filters).length) return true;
+    if (meta.bitrix_deal_card) return true;
     return false;
 }

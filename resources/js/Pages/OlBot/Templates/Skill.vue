@@ -6,7 +6,6 @@ import BotSwitcher from '../components/BotSwitcher.vue';
 import { useOlBotI18n } from '../composables/useOlBotI18n';
 import FunctionsPicker from './components/FunctionsPicker.vue';
 import InstructionEditor from './components/InstructionEditor.vue';
-import GatesCallout from './components/GatesCallout.vue';
 import TemplatesSubnav from './components/TemplatesSubnav.vue';
 import VersionHistory from './components/VersionHistory.vue';
 
@@ -44,7 +43,6 @@ const showFunctions = computed(() =>
             <BotSwitcher :bots="bots" :current-bot="currentBot" redirect="/ol-bot/templates/skills" />
         </div>
         <TemplatesSubnav section="skills" />
-        <GatesCallout />
 
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">

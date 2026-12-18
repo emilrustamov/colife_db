@@ -46,3 +46,51 @@ export function roomsFromCatalogType(type) {
   if (/\b1\s*br\b|\b1\b.*bed|\b1\s*bedroom/.test(t)) return 1;
   return null;
 }
+
+/** Whole-apartment catalog codes (studio–3BR), excluding Single/Ensuite rooms. */
+export const APARTMENT_TYPE_CODES = [0, 1, 2, 3];
+
+/**
+ * Client asked for a whole apartment (not Single/Ensuite/sharing).
+ *
+ * @param {object|null|undefined} state
+ * @returns {boolean}
+ */
+export function isWholeApartmentIntent(state) {
+  return String(state?.apartmentType || '') === 'apartment';
+}
+
+/**
+ * Search types from dialog intent:
+ * - apartment (generic) → studio–3BR pool, never Single/Ensuite
+ * - out_of_budget step-down with one apartment code → keep that code (3→2→1→0)
+ * - studio / 1_bedroom / … → only that rooms code
+ * - room / sharing → keep incoming (or empty)
+ *
+ * @param {object|null|undefined} state
+ * @param {unknown} types
+ * @returns {number[]}
+ */
+export function coerceTypesForApartmentIntent(state, types) {
+  const incoming = Array.isArray(types)
+    ? types.map(Number).filter((n) => Number.isFinite(n))
+    : [];
+  const aptKey = String(state?.apartmentType || '');
+  const oob = state?.activeScenario === 'out_of_budget' || state?.category === 'out_of_budget';
+  const onlyApt = incoming.filter((t) => APARTMENT_TYPE_CODES.includes(t));
+
+  if (aptKey === 'apartment') {
+    // OOB scenario step 5: single type is an intentional ladder step — do not re-expand.
+    if (oob && onlyApt.length === 1) return onlyApt;
+    return [...APARTMENT_TYPE_CODES];
+  }
+  const specific = ROOM_TYPES.find((r) => r.crm === aptKey && APARTMENT_TYPE_CODES.includes(r.rooms));
+  if (specific) {
+    return [specific.rooms];
+  }
+  if (aptKey === 'room' || aptKey === 'single_room' || aptKey === 'ensuite_room') {
+    return incoming;
+  }
+  if (onlyApt.length && onlyApt.length !== incoming.length) return onlyApt;
+  return incoming;
+}

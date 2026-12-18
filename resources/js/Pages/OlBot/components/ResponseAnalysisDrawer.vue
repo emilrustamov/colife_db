@@ -18,7 +18,12 @@ watch(
     () => {
         const next = new Set();
         props.steps.forEach((step, idx) => {
-            if (step?.type === 'explanation' || step?.type === 'function_call_result' || step?.type === 'kb_search') {
+            if (
+                step?.type === 'explanation'
+                || step?.type === 'function_call_result'
+                || step?.type === 'kb_search'
+                || /category|scenario|bitrix deal card/i.test(String(step?.title || ''))
+            ) {
                 next.add(idx);
             }
         });

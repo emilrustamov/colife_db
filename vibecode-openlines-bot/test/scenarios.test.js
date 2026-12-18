@@ -14,6 +14,8 @@ import {
   mergeOpeningGreeting,
   isPostponedMoveIn,
   languageSourceText,
+  looksLikeAffirmative,
+  looksLikeNegative,
   looksLikeNonTarget,
   looksLikeRobotTemplate,
   looksLikeRoomRequest,
@@ -21,6 +23,7 @@ import {
   looksLikeTenantIssue,
   prepareClientAnswer,
   stayDurationFromPeriod,
+  stripLeadingGreetingOpener,
 } from '../lib/scenarios.js';
 import { setApartmentsCache } from '../lib/catalog.js';
 import { buildUnitQuote, ensureUnitCatalogLookup, executeTool, handoffSearchGate } from '../lib/tools.js';
@@ -231,10 +234,17 @@ test('unit number in text blocks postponed even when catalog miss', () => {
 test('vacancies and cooperation route to non_target in hydrate', () => {
   assert.equal(looksLikeNonTarget('здравствуйте! какие у вас есть вакансии?'), true);
   assert.equal(looksLikeNonTarget('здравствуйте! рассматриваете сотрудничества?'), true);
+  assert.equal(looksLikeNonTarget('please can you send me open vacations?'), true);
+  assert.equal(looksLikeNonTarget('no, im searching for a job'), true);
+  assert.equal(looksLikeNonTarget('looking for vacation rental next week'), false);
   const state = createDialogState();
   hydrateStateFromText(state, 'Hello, any job vacancies?');
   assert.equal(state.activeScenario, 'non_target');
   assert.equal(state.category, 'non_target');
+  const job = createDialogState();
+  hydrateStateFromText(job, 'hello please can you send me open vacations?');
+  assert.equal(job.activeScenario, 'non_target');
+  assert.equal(job.category, 'non_target');
 });
 
 test('short_term routes when allowed for HK', () => {
@@ -294,6 +304,30 @@ test('May move-in before sharing routes postponed', () => {
   assert.notEqual(state.activeScenario, 'sharing');
 });
 
+test('postponed step6: нет keeps far date, да exits to main', () => {
+  assert.equal(looksLikeNegative('нет'), true);
+  assert.equal(looksLikeAffirmative('да'), true);
+  const keep = createDialogState();
+  keep.activeScenario = 'postponed';
+  keep.category = 'postponed';
+  keep.routingMoveInDate = '20-05-2027';
+  keep.extras.postponedFromDate = '2027-04-19';
+  keep.extras.postponedNoticeSent = true;
+  hydrateStateFromText(keep, 'нет', { postponedFromDate: '2027-04-19' });
+  assert.equal(keep.extras.postponedKeepFar, true);
+  assert.equal(keep.activeScenario, 'postponed');
+
+  const earlier = createDialogState();
+  earlier.activeScenario = 'postponed';
+  earlier.category = 'postponed';
+  earlier.routingMoveInDate = '20-05-2027';
+  earlier.extras.postponedFromDate = '2027-04-19';
+  earlier.extras.postponedNoticeSent = true;
+  hydrateStateFromText(earlier, 'да', { postponedFromDate: '2027-04-19' });
+  assert.equal(earlier.extras.postponedEarlierOk, true);
+  assert.equal(earlier.activeScenario, null);
+});
+
 test('bare greeting and RU type titles in prepareClientAnswer', () => {
   assert.equal(isBareGreeting('привет'), true);
   assert.equal(isBareGreeting('Hello!'), true);
@@ -315,6 +349,18 @@ test('bare greeting and RU type titles in prepareClientAnswer', () => {
   assert.equal(
     mergeOpeningGreeting('Здравствуйте! Спасибо!', 'Здравствуйте! Спасибо!\n\nУже с intro'),
     'Здравствуйте! Спасибо!\n\nУже с intro',
+  );
+  assert.equal(
+    mergeOpeningGreeting(
+      'Hello! Thank you for contacting Colife Hong Kong! 😊',
+      'Hello! To help you find the best accommodation, could you tell me your move-in date?',
+    ),
+    'Hello! Thank you for contacting Colife Hong Kong! 😊\n\nTo help you find the best accommodation, could you tell me your move-in date?',
+  );
+  assert.equal(stripLeadingGreetingOpener('Hello! To help you'), 'To help you');
+  assert.equal(
+    mergeOpeningGreeting('Здравствуйте! Спасибо!', 'Здравствуйте! Подскажите дату заезда?'),
+    'Здравствуйте! Спасибо!\n\nПодскажите дату заезда?',
   );
   const out = prepareClientAnswer(
     'Single Room in Kennedy Town looks good. Ensuite Room too?',

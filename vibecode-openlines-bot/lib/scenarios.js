@@ -263,7 +263,7 @@ export function looksLikeRoomRequest(text) {
   ) {
     return false;
   }
-  return /(?:^|[^\p{L}\p{N}])(?:room|bedspace|bed\s*space|partition|master[-\s]?room|shared\s*room|shared\s*accommodation|co-?living|комнат[аыуе]|койк\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+  return /(?:^|[^\p{L}\p{N}])(?:rooms?|bedspaces?|bed\s*spaces?|partition|master[-\s]?rooms?|shared\s*rooms?|shared\s*accommodation|co-?living|комнат[аыуе]|койк\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
     t,
   );
 }
@@ -510,31 +510,63 @@ export function hydrateStateFromText(state, text, opts = {}) {
   if (looksLikeCurrentResident(text)) state.extras.tenantResidentHint = true;
   const tenantNow = !unitInFocus && looksLikeTenantIssue(text, state);
 
+  const terminalLock = state.activeScenario === 'non_target'
+    || state.category === 'non_target'
+    || state.extras?.tenantIssue;
+
   if (tenantNow) {
     route('non_target');
     if (canReplaceCategory(state.category, 'non_target')) state.category = 'non_target';
     state.extras.tenantIssue = true;
-  } else if (!state.activeScenario) {
-    if (looksLikeNonTarget(text) && !unitInFocus) {
-      route('non_target');
-      if (canReplaceCategory(state.category, 'non_target')) state.category = 'non_target';
-    } else if (
-      isPostponedMoveIn(state.routingMoveInDate, postponedFrom)
-      && !unitInFocus
-    ) {
-      route('postponed');
-      if (canReplaceCategory(state.category, 'postponed')) state.category = 'postponed';
-    } else if (
+  } else if (!terminalLock && looksLikeNonTarget(text) && !unitInFocus) {
+    route('non_target');
+    if (canReplaceCategory(state.category, 'non_target')) state.category = 'non_target';
+  } else if (
+    !terminalLock
+    && isPostponedMoveIn(state.routingMoveInDate, postponedFrom)
+    && !unitInFocus
+  ) {
+    route('postponed');
+    if (canReplaceCategory(state.category, 'postponed')) state.category = 'postponed';
+  } else if (
+    !terminalLock
+    && !unitInFocus
+    && !state.extras?.shortTermAccepted
+    && !(Number(state.period) >= 1)
+    && (
       looksLikeShortTerm(text)
-      && !unitInFocus
-      && !state.extras?.shortTermAccepted
-      && !(Number(state.period) >= 1)
-    ) {
-      route('short_term');
-    } else if (looksLikeRoomRequest(text) && !unitInFocus) {
+      || (Number(state.period) > 0 && Number(state.period) < 1)
+    )
+    && !['short_term', 'sharing', 'ejari'].includes(state.activeScenario || '')
+  ) {
+    route('short_term');
+    if (canReplaceCategory(state.category, 'short_term')) state.category = 'short_term';
+  } else if (!state.activeScenario) {
+    if (looksLikeRoomRequest(text) && !unitInFocus) {
       route('sharing');
     } else if (args.days_to_checkin != null && args.days_to_checkin <= 1) {
       route('urgent_move_in');
+    }
+  }
+
+  if (
+    (state.activeScenario === 'postponed' || state.category === 'postponed')
+    && state.extras?.postponedNoticeSent
+  ) {
+    const stillFar = isPostponedMoveIn(
+      state.routingMoveInDate || state.savedMoveInDate,
+      postponedFrom,
+    );
+    if (!stillFar) {
+      state.extras.postponedEarlierOk = true;
+      route(null);
+      if (state.category === 'postponed') state.category = null;
+    } else if (looksLikeAffirmative(text)) {
+      state.extras.postponedEarlierOk = true;
+      route(null);
+      if (state.category === 'postponed') state.category = null;
+    } else if (looksLikeNegative(text)) {
+      state.extras.postponedKeepFar = true;
     }
   }
 
@@ -631,6 +663,11 @@ export function looksLikeNonTarget(text) {
   const t = String(text || '');
   return (
     /\b(vacanc(?:y|ies)|hiring|job\s*opening|open\s*position|career|recruit)/i.test(t)
+    || /\bopen\s+vacations?\b/i.test(t)
+    || /\b(?:looking|searching)\s+for\s+(?:a\s+)?jobs?\b/i.test(t)
+    || /\b(?:find|need|want)\s+a\s+job\b/i.test(t)
+    || /\bjob\s+search\b/i.test(t)
+    || /\b(?:any|open)\s+jobs?\b/i.test(t)
     || /ваканси|трудоустр|рекрут|работа\s+у\s+вас|ищ[уе]\s+работ/i.test(t)
     || /\b(cooperat|partners?hip|collaborat|franchise|b2b)\b/i.test(t)
     || /сотрудничеств|партн[её]рств|совместн\w*\s+проект/i.test(t)
@@ -709,6 +746,24 @@ export function looksLikeAffirmative(text) {
 }
 
 /**
+ * Short refusal (e.g. cannot move in earlier after postponed notice).
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeNegative(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length > 80) return false;
+  if (looksLikeAffirmative(t)) return false;
+  return (
+    /^(нет|no|nope|не\s+надо|не\s+нужно|не\s+хочу|не\s+могу|не\s+получится|не\s+выйдет|позже)([.!,…]|$)/iu.test(t)
+    || /^(нет|no)[,!]?\s+(?:не\s+могу|позже|только|на\s+эту)/iu.test(t)
+    || /не\s+могу\s+(?:раньше|ранее|раньше\s+заехать)/iu.test(t)
+    || /только\s+(?:в\s+)?(?:ма[йяе]|июн|июл|авг|сент|окт|нояб|дек|январ|феврал|март|апрел)/iu.test(t)
+  );
+}
+
+/**
  * Greeting copy without the trailing qualify question (when slots are already known).
  *
  * @param {string} greeting
@@ -739,6 +794,23 @@ export function greetingIntroOnly(greeting) {
   return t.replace(/\s+\S[\s\S]*\?\s*$/u, '').trim() || t.replace(/\?\s*$/u, '').trim();
 }
 
+const GREETING_OPENER_RE =
+  /^(?:hello|hi|hey|здравствуй(?:те)?|добр(?:ый|ое|ого)\s+(?:день|дня|вечер|утро)|good\s+(?:morning|afternoon|evening))(?:\s*[!.,…😊👋🙂])*[\s]*/iu;
+
+/**
+ * Drop a leading hello when the official greeting intro is already prepended.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripLeadingGreetingOpener(text) {
+  let t = String(text || '').trim();
+  if (!t || !GREETING_OPENER_RE.test(t)) return t;
+  t = t.replace(GREETING_OPENER_RE, '').trim();
+  if (!t) return '';
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
 /**
  * Prepend greeting intro to the first client reply when not yet introduced.
  *
@@ -748,12 +820,17 @@ export function greetingIntroOnly(greeting) {
  */
 export function mergeOpeningGreeting(intro, body) {
   const head = String(intro || '').trim();
-  const text = String(body || '').trim();
+  let text = String(body || '').trim();
   if (!head) return text;
   if (!text) return head;
   if (text.startsWith(head)) return text;
   const headStem = head.slice(0, Math.min(20, head.length));
   if (headStem && text.startsWith(headStem)) return text;
+  if (GREETING_OPENER_RE.test(head) && GREETING_OPENER_RE.test(text)) {
+    text = stripLeadingGreetingOpener(text);
+  }
+  if (!text) return head;
+  if (text.startsWith(head)) return text;
   return `${head}\n\n${text}`;
 }
 

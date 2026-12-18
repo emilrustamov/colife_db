@@ -457,17 +457,24 @@ test('classify_budget_target target vs out_of_budget', () => {
   );
 
   const ok = classifyBudgetTarget(
-    { area: ['JVC'], types: [0], price: 7000, days_to_checkin: 20, exclude_ids: [] },
+    { area: ['JVC'], types: [0], price: 7000, days_to_checkin: 20, period: 1, exclude_ids: [] },
     sample,
   );
   assert.equal(ok.category, 'supertarget');
   assert.match(ok.agentInstruction, /qualify_lead|target|supertarget/i);
 
   const target = classifyBudgetTarget(
-    { area: ['JVC'], types: [0], price: 7000, days_to_checkin: 45, exclude_ids: [] },
+    { area: ['JVC'], types: [0], price: 7000, days_to_checkin: 45, period: 1, exclude_ids: [] },
     sample,
   );
   assert.equal(target.category, 'target');
+
+  const needPeriod = classifyBudgetTarget(
+    { area: ['JVC'], types: [0], price: 7000, days_to_checkin: 45, exclude_ids: [] },
+    sample,
+  );
+  assert.equal(needPeriod.category, undefined);
+  assert.match(needPeriod.agentInstruction, /Stay length|period/i);
 
   const oob = classifyBudgetTarget(
     { area: ['JVC'], types: [0], price: 1000, days_to_checkin: 10, exclude_ids: [] },
@@ -485,7 +492,7 @@ test('classify_budget_target target vs out_of_budget', () => {
 
   // Today/tomorrow + budget OK → always supertarget even without exact match.
   const urgentSt = classifyBudgetTarget(
-    { area: ['Mars'], types: [0], price: 20000, days_to_checkin: 1, exclude_ids: [] },
+    { area: ['Mars'], types: [0], price: 20000, days_to_checkin: 1, period: 1, exclude_ids: [] },
     sample,
   );
   assert.equal(urgentSt.category, 'supertarget');
@@ -505,7 +512,7 @@ test('classify_budget_target target vs out_of_budget', () => {
   assert.notEqual(okForYear.category, 'out_of_budget');
 
   const areaMiss = classifyBudgetTarget(
-    { area: ['Mars'], types: [0], price: 20000, days_to_checkin: 10, exclude_ids: [] },
+    { area: ['Mars'], types: [0], price: 20000, days_to_checkin: 10, period: 1, exclude_ids: [] },
     sample,
   );
   assert.notEqual(areaMiss.category, 'out_of_budget');

@@ -1218,6 +1218,16 @@ export function classifyBudgetTarget(args, sourceApartments) {
   }
 
   const found = findMatchingApartments(args, sourceApartments);
+  const period = Number(args.period);
+  if (!(period >= 1)) {
+    return {
+      hasMatch: found.matches.length > 0,
+      days_to_checkin: days,
+      min_price: catalogMin ?? undefined,
+      agentInstruction:
+        'Stay length (≥30 days) still missing — do not qualify target/supertarget yet. Ask period (and any other missing slot), then classify/qualify again. If stay < 30 days use short_term instead.',
+    };
+  }
   // Today/tomorrow + budget at/above catalog floor → always supertarget (even if no exact match yet).
   if (days <= 1) {
     return {

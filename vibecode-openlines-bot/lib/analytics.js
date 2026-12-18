@@ -206,6 +206,17 @@ export async function restoreDialogFromDb(dialogId, chatId, state) {
         state.extras.shortTermNoticeSent = true;
       }
     }
+    if (state.activeScenario === 'postponed' || state.category === 'postponed') {
+      const alreadyAsked = state.transcript.some(
+        (line) => /^Bot: /i.test(String(line))
+          && /бронирован\p{L}*\s+становится\s+доступн|booking becomes available|можете ли заехать раньше|can you move in before/iu.test(
+            String(line),
+          ),
+      );
+      if (alreadyAsked) {
+        state.extras.postponedNoticeSent = true;
+      }
+    }
 
     state.introduced = true;
     state.statusConnected = true;

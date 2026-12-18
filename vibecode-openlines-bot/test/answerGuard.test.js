@@ -41,14 +41,15 @@ test('hasOfferRejectReason detects price/area in reject', async () => {
   assert.equal(hasOfferRejectReason('too expensive'), true);
 });
 
-test('guardMakeAnswer blocks raise-budget flex when budget known', () => {
+test('budget flex increase is not treated as reask of known budget', () => {
   const state = createDialogState();
   state.budget = 15000;
   state.period = 5;
   assert.equal(
     detectKnownFieldReask(state, 'Would you like to increase your budget to see more options?'),
-    'budget',
+    null,
   );
+  assert.equal(detectKnownFieldReask(state, 'What is your monthly budget?'), 'budget');
 });
 
 test('guardMakeAnswer blocks re-ask of known period/budget', () => {
@@ -169,6 +170,57 @@ test('make_answer tool applies guard', async () => {
   assert.equal(blocked.ok, false);
   assert.equal(blocked.error, 'reask_known_field');
   assert.deepEqual(runtime.pendingAnswers, []);
+});
+
+test('qualify_lead target needs move_in + budget + period', async () => {
+  const state = createDialogState();
+  state.extras.sandbox = true;
+  state.routingMoveInDate = '18-12-2026';
+  state.extras.days_to_checkin = 0;
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const early = await executeTool(
+    state,
+    'qualify_lead',
+    { category: 'target', reason: 'today only', move_in_date: '2026-12-18' },
+    runtime,
+  );
+  assert.equal(early.ok, true);
+  assert.equal(early.category, 'no_information');
+  assert.equal(state.category, 'no_information');
+  assert.match(String(early.categoryChange?.overrides?.join(' ') || ''), /target requires/);
+
+  state.budget = 20000;
+  state.period = 3;
+  const full = await executeTool(
+    state,
+    'qualify_lead',
+    {
+      category: 'target',
+      reason: 'all slots',
+      move_in_date: '2026-12-18',
+      budget: 20000,
+      period: 3,
+    },
+    runtime,
+  );
+  assert.equal(full.ok, true);
+  assert.ok(['target', 'supertarget'].includes(full.category));
+});
+
+test('set_wikibot_in_chat_status connected is no-op when already connected', async () => {
+  const state = createDialogState();
+  state.statusConnected = true;
+  state.extras.sandbox = true;
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const again = await executeTool(
+    state,
+    'set_wikibot_in_chat_status',
+    { status: 'connected', reason: 'again' },
+    runtime,
+  );
+  assert.equal(again.ok, true);
+  assert.equal(again.skipped, true);
+  assert.equal((state.extras.crmWrites || []).length, 0);
 });
 
 test('language mismatch blocks EN reply when state.language=ru', () => {
@@ -340,6 +392,35 @@ test('oob make_answer must include budget gap numbers', () => {
   const ok = guardMakeAnswer(state, 'Минимум в каталоге 8000, нужно +3000 к бюджету.', {});
   assert.equal(ok.ok, true);
   assert.equal(state.extras.oobGapTold, true);
+
+  const stateEn = createDialogState();
+  stateEn.language = 'en';
+  stateEn.activeScenario = 'out_of_budget';
+  stateEn.category = 'out_of_budget';
+  stateEn.budget = 20000;
+  stateEn.extras.oobMinQuoted = true;
+  stateEn.extras.lastMinPrice = 22900;
+  const withCommas = guardMakeAnswer(
+    stateEn,
+    'The minimum price for an apartment is 22,900 HKD, which is 2,900 HKD above your budget. Are you open to increasing your budget?',
+    {},
+  );
+  assert.equal(withCommas.ok, true);
+  assert.equal(stateEn.extras.oobGapTold, true);
+
+  const sharing = createDialogState();
+  sharing.activeScenario = 'sharing';
+  sharing.category = 'out_of_budget';
+  sharing.apartmentType = 'room';
+  sharing.budget = 20000;
+  sharing.extras.oobMinQuoted = true;
+  sharing.extras.lastMinPrice = 22900;
+  const roomAsk = guardMakeAnswer(
+    sharing,
+    'How many people will be living in the room?',
+    {},
+  );
+  assert.equal(roomAsk.ok, true);
 });
 
 test('language switches only on explicit request', () => {
@@ -348,6 +429,114 @@ test('language switches only on explicit request', () => {
   assert.equal(explicitLanguageSwitch('cantonese please'), 'yue');
   assert.equal(explicitLanguageSwitch('用中文'), 'yue');
   assert.equal(explicitLanguageSwitch('I need a studio tomorrow for 3 months'), null);
+});
+
+test('empty-search flex may mention budget/move-in without reask block', () => {
+  const state = createDialogState();
+  state.language = 'en';
+  state.budget = 20000;
+  state.period = 1;
+  state.apartmentType = 'apartment';
+  state.types = [0];
+  state.routingMoveInDate = '18-12-2026';
+  state.extras.lastSearchNotFound = true;
+  const ok = guardMakeAnswer(
+    state,
+    "I couldn't find any apartments matching your budget and move-in date. Would you like to increase your budget or perhaps consider a different move-in date?",
+    { searchedThisTurn: true, lastSearchCount: 0 },
+  );
+  assert.equal(ok.ok, true);
+});
+
+test('OOB catalog-min answer is not blocked by empty_search guard', () => {
+  const state = createDialogState();
+  state.language = 'en';
+  state.budget = 20000;
+  state.period = 1;
+  state.apartmentType = 'apartment';
+  state.types = [0];
+  state.category = 'out_of_budget';
+  state.activeScenario = 'out_of_budget';
+  state.extras.lastSearchNotFound = true;
+  state.extras.oobMinQuoted = true;
+  state.extras.lastMinPrice = 22900;
+  const text =
+    "Unfortunately, we don't have any apartments available for 20,000 HKD. The minimum price in our catalog starts from 22,900 HKD. Would you be able to increase your budget to at least 22,900 HKD?";
+  const ok = guardMakeAnswer(state, text, { searchedThisTurn: true, lastSearchCount: 0 });
+  assert.equal(ok.ok, true);
+  assert.equal(state.extras.oobGapTold, true);
+
+  const state2 = createDialogState();
+  state2.budget = 20000;
+  state2.period = 1;
+  state2.apartmentType = 'apartment';
+  state2.category = 'out_of_budget';
+  state2.activeScenario = 'out_of_budget';
+  state2.extras.lastSearchNotFound = true;
+  state2.extras.oobMinQuoted = true;
+  state2.extras.lastMinPrice = 22900;
+  const blocked = guardMakeAnswer(
+    state2,
+    'Would you like to change the move-in date, apartment type, or raise the budget?',
+    { searchedThisTurn: true, lastSearchCount: 0 },
+  );
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'oob_gap_required');
+  assert.equal(state2.extras.oobGapTold, undefined);
+});
+
+test('empty search must state reason before flex; apartment-only blocks room push', () => {
+  const state = createDialogState();
+  state.language = 'en';
+  state.budget = 20000;
+  state.period = 1;
+  state.apartmentType = 'apartment';
+  state.types = [0];
+  state.extras.lastSearchNotFound = true;
+  const noReason = guardMakeAnswer(
+    state,
+    'Would you like to try a different area or perhaps look for a room in a shared apartment?',
+    { searchedThisTurn: true, lastSearchCount: 0 },
+  );
+  assert.equal(noReason.ok, false);
+  assert.ok(['empty_search_reason_required', 'apartment_only_no_room'].includes(noReason.error));
+
+  const withReasonRoom = guardMakeAnswer(
+    state,
+    'I could not find an apartment for your filters at this budget. Would you like a room in a shared apartment?',
+    { searchedThisTurn: true, lastSearchCount: 0 },
+  );
+  assert.equal(withReasonRoom.ok, false);
+  assert.equal(withReasonRoom.error, 'apartment_only_no_room');
+
+  const ok = guardMakeAnswer(
+    state,
+    'I could not find an apartment matching your filters today at 20000. Would you like to try a later move-in date or a different apartment type?',
+    { searchedThisTurn: true, lastSearchCount: 0 },
+  );
+  assert.equal(ok.ok, true);
+
+  const budgetFlex = guardMakeAnswer(
+    state,
+    'No matching apartments for these filters. Would you like to increase your budget?',
+    { searchedThisTurn: true, lastSearchCount: 0 },
+  );
+  assert.equal(budgetFlex.ok, true);
+});
+
+test('postponed notice cannot repeat after first send', () => {
+  const state = createDialogState();
+  state.activeScenario = 'postponed';
+  state.category = 'postponed';
+  state.language = 'ru';
+  state.extras.postponedNoticeSent = true;
+  const blocked = guardMakeAnswer(
+    state,
+    'Бронирование становится доступно максимум за 3-4 месяца до даты заезда. Можете ли заехать раньше 19 апреля 2027?',
+    {},
+  );
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'postponed_notice_repeat');
 });
 
 test('detectLang ignores digit-only and restores from transcript', async () => {

@@ -99,6 +99,22 @@ class SandboxController extends Controller
     }
 
     /**
+     * Force flush sandbox debounce now (skip remaining countdown).
+     */
+    public function flush(Request $request): JsonResponse
+    {
+        $bot = OlBotContext::current($request);
+        $data = $request->validate([
+            'sessionId' => ['required', 'string', 'max:128'],
+        ]);
+
+        return $this->proxy($bot->slug, '/sandbox/flush', [
+            'bot' => $bot->slug,
+            'sessionId' => $data['sessionId'],
+        ], max(60, (int) config('ol_bot.sandbox_timeout', 600)));
+    }
+
+    /**
      * Reset sandbox dialog state for the current bot/session.
      */
     public function reset(Request $request): JsonResponse

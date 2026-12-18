@@ -208,6 +208,30 @@ app.post('/sandbox/pull', async (req, res) => {
   res.json(worker.handleSandboxPull(sessionId));
 });
 
+app.post('/sandbox/flush', async (req, res) => {
+  if (!sandboxAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'unauthorized' });
+    return;
+  }
+  const botSlug = String(req.body?.bot || '').trim();
+  const sessionId = String(req.body?.sessionId || '').trim();
+  if (!botSlug || !sessionId) {
+    res.status(422).json({ ok: false, error: 'bot_session_required' });
+    return;
+  }
+  const worker = workers.get(botSlug);
+  if (!worker) {
+    res.status(404).json({ ok: false, error: 'bot_not_found' });
+    return;
+  }
+  try {
+    const result = await worker.handleSandboxFlush(sessionId);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 app.post('/sandbox/reset', async (req, res) => {
   if (!sandboxAuthorized(req)) {
     res.status(401).json({ ok: false, error: 'unauthorized' });

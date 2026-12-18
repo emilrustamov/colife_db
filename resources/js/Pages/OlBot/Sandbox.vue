@@ -265,6 +265,44 @@ function ensurePullLoop() {
 }
 
 /**
+ * Skip remaining debounce wait and force the bot reply now.
+ *
+ * @returns {Promise<void>}
+ */
+async function flushNow() {
+    if (!props.currentBot?.slug || !waitingPause.value || flushing.value) return;
+    flushing.value = true;
+    pauseLeftSec.value = 0;
+    error.value = '';
+    try {
+        const res = await fetch('/ol-bot/sandbox/flush', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrf.value,
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+                sessionId: sessionId.value,
+                bot: props.currentBot.slug,
+            }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.ok === false) {
+            error.value = String(body.message || body.error || `HTTP ${res.status}`);
+            flushing.value = false;
+            return;
+        }
+        ensurePullLoop();
+        await pullOnce();
+    } catch (err) {
+        error.value = err instanceof Error ? err.message : String(err);
+        flushing.value = false;
+    }
+}
+
+/**
  * Send user text to sandbox proxy (debounce on; multiple messages allowed).
  */
 async function sendTurn() {
@@ -525,17 +563,23 @@ function bubbleClass(role) {
                 <div class="shrink-0 border-t border-line bg-surface p-3">
                     <div
                         v-if="waitingPause"
-                        class="mb-3 flex items-center gap-3 rounded-2xl border border-brand/25 bg-brand/10 px-4 py-3"
+                        class="mb-3 flex flex-wrap items-center gap-3 rounded-2xl border border-brand/25 bg-brand/10 px-4 py-3"
                     >
                         <div
                             class="min-w-[5.5rem] text-center font-mono text-3xl font-bold tabular-nums tracking-wider text-brand"
                         >
                             {{ flushing || pauseLeftSec <= 0 ? '…' : timerClock }}
                         </div>
-                        <div class="min-w-0 text-sm">
+                        <div class="min-w-0 flex-1 text-sm">
                             <div class="font-semibold text-ink">{{ timerCaption }}</div>
                             <div class="text-xs text-ink-muted">{{ t('sandboxTimerHint') }}</div>
                         </div>
+                        <button
+                            v-if="!flushing && pauseLeftSec > 0"
+                            type="button"
+                            class="ui-btn ui-btn-primary shrink-0 !px-3 !py-1.5 !text-sm"
+                            @click="flushNow"
+                        >{{ t('sandboxFlushNow') }}</button>
                     </div>
                     <p v-if="error" class="mb-2 text-xs text-red-600">{{ error }}</p>
                     <div class="relative">
@@ -543,17 +587,22 @@ function bubbleClass(role) {
                             ref="inputRef"
                             v-model="input"
                             rows="2"
-                            class="ui-input w-full !pr-28"
+                            class="ui-input w-full !pr-14"
                             :placeholder="t('sandboxPlaceholder')"
                             :disabled="busy"
                             @keydown="onKeydown"
                         />
                         <button
                             type="button"
-                            class="ui-btn ui-btn-primary absolute right-2 bottom-2"
+                            class="ui-btn ui-btn-primary absolute right-2 bottom-2 !px-2.5 !py-2"
                             :disabled="!canSend"
+                            :aria-label="t('sandboxSend')"
                             @click="sendTurn"
-                        >{{ waitingPause ? t('sandboxSendMore') : t('sandboxSend') }}</button>
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-4 w-4" fill="currentColor" aria-hidden="true">
+                                <path d="M3.4 20.6 21 12 3.4 3.4l-.1 6.7L15 12 3.3 13.9l.1 6.7Z" />
+                            </svg>
+                        </button>
                     </div>
                 </div>
             </div>

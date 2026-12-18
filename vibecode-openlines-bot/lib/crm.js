@@ -361,6 +361,156 @@ export async function writeLeaveSnapshot(state) {
   return { ...result, stub: false };
 }
 
+const CATEGORY_BITRIX_FALLBACK = {
+  short_term: 'Short-term',
+  ejari: 'Ejari',
+  student: 'Student',
+};
+
+/** Human titles as shown on the Bitrix deal card (UF labels). */
+const BITRIX_FIELD_TITLES = {
+  category: 'OL Bot Lead Category',
+  chatStatus: 'OL Bot Chat Status',
+  apartmentType: 'OL Bot Apartment Type',
+  residents: 'OL Bot Residents',
+  stayDuration: 'OL Bot Stay Duration',
+  planningToMove: 'OL Bot Planning To Move',
+  budget: 'OL Bot Budget',
+  moveInDate: 'OL Bot Move-in Date',
+};
+
+/**
+ * Preview of UF values that leave_chat / qualify would write to the Bitrix deal.
+ * Sandbox-safe: resolves labels from handbook (+ optional enum IDs via webhook).
+ *
+ * @param {import('./state.js').DialogState} state
+ * @returns {Promise<object>}
+ */
+export async function buildBitrixDealCardPreview(state) {
+  enrichStateForLeave(state);
+  const botId = botDbIdOf(state);
+  const book = loadCrmHandbook(botId);
+  /** @type {Record<string, string>} */
+  let fieldsMap = {};
+  try {
+    fieldsMap = await resolveFields(state);
+  } catch {
+    fieldsMap = {};
+  }
+  let webhook = '';
+  try {
+    webhook = await resolveWebhook(state);
+  } catch {
+    webhook = '';
+  }
+
+  /**
+   * @param {string} key
+   * @param {string|null|undefined} internal
+   * @param {string|null|undefined} label
+   * @param {string} [ufKey]
+   * @returns {Promise<{ key: string, title: string, uf: string|null, internal: string|null, bitrix_value: string|null, enum_id: string|null }>}
+   */
+  const row = async (key, internal, label, ufKey = key) => {
+    const uf = fieldsMap[ufKey] || null;
+    const bitrixValue = label || (internal != null ? String(internal) : null);
+    let resolvedId = null;
+    if (uf && bitrixValue && webhook) {
+      try {
+        resolvedId = await enumId(uf, bitrixValue, webhook);
+      } catch {
+        resolvedId = null;
+      }
+    }
+    return {
+      key,
+      title: BITRIX_FIELD_TITLES[key] || key,
+      uf,
+      internal: internal == null ? null : String(internal),
+      bitrix_value: bitrixValue,
+      enum_id: resolvedId,
+    };
+  };
+
+  const categoryKey = state.category || null;
+  const categoryLabel = categoryKey
+    ? (book.category?.[categoryKey] || CATEGORY_BITRIX_FALLBACK[categoryKey] || categoryKey)
+    : null;
+  const apartmentKey = state.apartmentType || null;
+  const chatStatus = state.extras?.botChatStatus || (state.statusConnected ? 'connected' : 'not_connected');
+  const moveIn = state.savedMoveInDate || state.routingMoveInDate || null;
+  const moveInBitrix = moveIn ? toBitrixDate(normalizeMoveInDate(moveIn) || moveIn) : null;
+
+  const fields = [
+    await row('category', categoryKey, categoryLabel, 'category'),
+    await row(
+      'chatStatus',
+      chatStatus,
+      book.chatStatus?.[chatStatus] || chatStatus,
+      'chatStatus',
+    ),
+    await row(
+      'apartmentType',
+      apartmentKey,
+      apartmentKey ? (book.apartmentType?.[apartmentKey] || apartmentKey) : null,
+      'apartmentType',
+    ),
+    await row(
+      'residents',
+      state.residents || null,
+      state.residents ? (book.residents?.[state.residents] || state.residents) : null,
+      'residents',
+    ),
+    await row(
+      'stayDuration',
+      state.stayDuration || null,
+      state.stayDuration ? (book.stayDuration?.[state.stayDuration] || state.stayDuration) : null,
+      'stayDuration',
+    ),
+    await row(
+      'planningToMove',
+      state.planningToMove || null,
+      state.planningToMove
+        ? (book.planningToMove?.[state.planningToMove] || state.planningToMove)
+        : null,
+      'planningToMove',
+    ),
+    await row(
+      'budget',
+      state.budget != null ? String(state.budget) : null,
+      state.budget != null ? budgetToLabel(state.budget, botId) : null,
+      'budget',
+    ),
+    {
+      key: 'moveInDate',
+      title: BITRIX_FIELD_TITLES.moveInDate,
+      uf: fieldsMap.moveInDate || null,
+      internal: moveIn,
+      bitrix_value: moveInBitrix,
+      enum_id: null,
+    },
+  ].filter((f) => f.bitrix_value != null && f.bitrix_value !== '');
+
+  /** @type {Record<string, string>} */
+  const card = {};
+  for (const f of fields) {
+    card[f.title] = String(f.bitrix_value);
+  }
+  const display = fields.map((f) => `${f.title}: ${f.bitrix_value}`).join('\n');
+
+  return {
+    deal_id: state.dealId || null,
+    would_write_to_bitrix: crmWritesAllowed(state),
+    sandbox: Boolean(state.extras?.sandbox),
+    note: state.extras?.sandbox
+      ? 'Sandbox preview — values that would be written on leave/qualify (no CRM write).'
+      : 'Preview of Bitrix deal UF payload from current dialog state.',
+    display,
+    card,
+    fields,
+  };
+}
+
 /**
  * Resolve enum labels from deal field values for asserts.
  *
