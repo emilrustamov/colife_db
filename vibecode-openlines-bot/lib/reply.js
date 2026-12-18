@@ -60,7 +60,7 @@ export function wantsBookingHandoff(text) {
   if (!t) return false;
   return (
     /(?:^|[^\p{L}\p{N}])(?:хочу\s+)?(?:забронировать|записаться\s+на\s+просмотр|просмотр)(?=[^\p{L}\p{N}]|$)/iu.test(t)
-    || /\b(book\s+(this|it|the\s+unit)|i('?d| would) like to (book|view)|schedule\s+(a\s+)?viewing|ready to (book|view))\b/i.test(t)
+    || /\b((?:can|could|may)\s+i\s+book(?:\s+(this|it|the\s+(unit|room|apartment|one)))?|book\s+(this|it|the\s+(unit|room|apartment|one))|i('?d| would) like to (book|view)|schedule\s+(a\s+)?viewing|ready to (book|view)|proceed with (the )?book)\b/i.test(t)
     || /(?:^|[^\p{L}\p{N}])(?:да[,!]?\s+)?(?:бронь|бронируем|берём|берем)(?=[^\p{L}\p{N}]|$)/iu.test(t)
   );
 }

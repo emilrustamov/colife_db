@@ -5,6 +5,7 @@ import {
   convertPriceVariants,
   daysToCheckinFromMoveInDate,
   getPriceToCheck,
+  addMonthsToMoveInDate,
   mergeSearchExcludeIds,
   normalizeMoveInDate,
   periodCoveredByLadder,
@@ -17,7 +18,6 @@ import { bucketEscalateReason } from './analytics.js';
 import {
   activateScenario,
   blockApartmentCatalogTools,
-  isCatalogRoomType,
   isCatalogUnitConfirmed,
   isPostponedMoveIn,
   isUnitInFocus,
@@ -63,6 +63,14 @@ function catalogPortalId(state) {
 export function findByUnitNumber(unitNumber, apartments) {
   const needle = String(unitNumber || '').trim().toLowerCase();
   if (!needle || !Array.isArray(apartments)) return null;
+  for (const item of apartments) {
+    const uid = String(item.uid ?? item.apartmentId ?? '').trim().toLowerCase();
+    const unit = String(item.unitNumber || '').trim().toLowerCase();
+    const sku = String(item.sku || '').trim().toLowerCase();
+    if (uid && uid === needle) return item;
+    if (unit && unit === needle) return item;
+    if (sku && sku === needle) return item;
+  }
   for (const item of apartments) {
     const hay = [item.unitNumber, item.sku, item.title, item.uid, item.text]
       .filter(Boolean)
@@ -148,6 +156,8 @@ export function applyCatalogUnitToState(state, found) {
     return null;
   }
   state.unitLookupStatus = 'found';
+  const catalogUnit = String(found.unitNumber || found.sku || '').trim();
+  if (catalogUnit) state.unitNumber = catalogUnit;
   state.extras.unitAvailableFrom = String(found.availableFrom || '');
   if (found.link && !state.shownLinks.includes(found.link)) {
     state.shownLinks.push(found.link);
@@ -487,7 +497,8 @@ export async function executeTool(state, name, args, runtime) {
     if (state.extras?.flexApplied) state.extras.searchedAfterFlex = true;
     const searchTypes = coerceTypesForApartmentIntent(state, a.types || state.types);
     if (searchTypes.length) state.types = searchTypes;
-    const result = searchApartments({
+    const catalog = loadApartments(portalId);
+    const searchArgs = {
       area: a.area || state.area,
       price: a.price ?? state.budget,
       types: searchTypes,
@@ -495,7 +506,39 @@ export async function executeTool(state, name, args, runtime) {
       exclude_ids: exclude,
       exclude_links: state.shownLinks || [],
       move_in_date: moveIn || state.routingMoveInDate,
-    }, loadApartments(portalId));
+    };
+    let result = searchApartments(searchArgs, catalog);
+    const wantedMoveIn = moveIn || state.routingMoveInDate || state.savedMoveInDate || null;
+    if (
+      result.error === 'not_found'
+      && wantedMoveIn
+      && !isPostponedMoveIn(wantedMoveIn, state.extras?.postponedFromDate)
+    ) {
+      const plusMonth = addMonthsToMoveInDate(wantedMoveIn, 1);
+      if (plusMonth && plusMonth !== wantedMoveIn) {
+        const flexed = searchApartments({
+          ...searchArgs,
+          move_in_date: plusMonth,
+        }, catalog);
+        if (flexed.apartments?.length) {
+          const n = flexed.apartments.length;
+          flexed.count = n;
+          flexed.dateFlexPlusMonth = true;
+          flexed.requestedMoveIn = wantedMoveIn;
+          flexed.flexMoveIn = plusMonth;
+          flexed.agentInstruction = [
+            `No options for client move-in ${wantedMoveIn} (for that date inventory is busy/unavailable).`,
+            `Auto-searched move-in +1 month (${plusMonth}): N=${n} option(s).`,
+            'Tell the client clearly that nothing is free on their date, then offer these as close to their move-in date (+1 month).',
+            'Each option MUST include link + availableFrom + price. Ask if this later date works.',
+            isWholeApartmentIntent(state)
+              ? 'Keep apartment types only — do not offer Single/Ensuite/sharing.'
+              : '',
+          ].filter(Boolean).join(' ');
+          result = flexed;
+        }
+      }
+    }
     state.searchAttempts = (Number(state.searchAttempts) || 0) + 1;
     if (result.emptyCatalog) state.extras.catalogEmpty = true;
     const currency = String(state.extras?.currency || '').trim();
@@ -505,14 +548,29 @@ export async function executeTool(state, name, args, runtime) {
       state.extras.offerFeedbackDone = false;
       state.extras.awaitingOfferFeedback = false;
       state.extras.lastOfferRejected = false;
+      if (result.dateFlexPlusMonth) state.extras.flexApplied = true;
       runtime.lastSearchCount = result.apartments.length;
       runtime.searchedThisTurn = true;
       const n = result.apartments.length;
       result.count = n;
-      result.agentInstruction = [
-        `N=${n} option(s). Every option in make_answer MUST include its link.`,
-        n === 1 ? 'Do not say several/a few options — there is exactly one.' : '',
-      ].filter(Boolean).join(' ');
+      if (!result.agentInstruction) {
+        result.agentInstruction = [
+          `N=${n} option(s). Every option in make_answer MUST include its link.`,
+          n === 1 ? 'Do not say several/a few options — there is exactly one.' : '',
+        ].filter(Boolean).join(' ');
+      }
+      const sharingMulti = (state.activeScenario === 'sharing' || state.category === 'sharing')
+        && state.residents
+        && state.residents !== 'alone';
+      if (sharingMulti) {
+        result.agentInstruction = [
+          result.agentInstruction,
+          'Client wants a room but is not living alone. Show these catalog options (search ignores resident count).',
+          'Then tell them unique conditions (number of residents, private bathroom, etc.) will be confirmed by a specialist.',
+          'Immediately after that message: skill:client_notices#handoff + leave_chat / terminal A.',
+        ].filter(Boolean).join(' ');
+        state.extras.sharingMultiResidentHandoff = true;
+      }
       for (const row of result.apartments) {
         if (currency && row.apartment) row.apartment.currency = currency;
         const id = Number(row.apartment?.apartmentId);
@@ -541,16 +599,15 @@ export async function executeTool(state, name, args, runtime) {
         const apartmentNote = apartmentOnly
           ? 'Client wants a whole apartment — do NOT suggest room/sharing. Flex among area, move-in date, apartment type (studio–3BR), or budget — keep apartment.'
           : '';
-        if (fromSearch) {
-          result.agentInstruction = [fromSearch, apartmentNote].filter(Boolean).join(' ');
-        } else {
-          result.agentInstruction = [
-            'No matches for current filters.',
-            'In make_answer first state clearly that nothing matched (budget/type/move-in), then ask ONE flex only.',
-            apartmentNote || 'Flex among budget OR area OR type OR move-in.',
-            'Hand off only after a second search still fails.',
-          ].filter(Boolean).join(' ');
-        }
+        const plusTried = wantedMoveIn ? addMonthsToMoveInDate(wantedMoveIn, 1) : null;
+        result.agentInstruction = [
+          wantedMoveIn && plusTried
+            ? `No options for move-in ${wantedMoveIn}, and none for +1 month (${plusTried}) either.`
+            : fromSearch || 'No matches for current filters.',
+          'In make_answer first state clearly that nothing matched for their date (and +1 month retry), then ask ONE flex only.',
+          apartmentNote || 'Flex among budget OR area OR type OR move-in.',
+          'Hand off only after a second search still fails.',
+        ].filter(Boolean).join(' ');
       }
     }
     return result;
@@ -831,15 +888,6 @@ export async function executeTool(state, name, args, runtime) {
           'Client move-in is before postponed_from_date. Do not qualify postponed. Continue main search/qualify with known filters.',
       };
     }
-    if (category === 'sharing' && isCatalogRoomType(state)) {
-      return {
-        ok: false,
-        error: 'catalog_room_type',
-        category: state.category,
-        agentInstruction:
-          'Client asked for catalog Single/Ensuite room (types 10/11). Do NOT use sharing. Call search_apartments with those types.',
-      };
-    }
     let replaced = false;
     if (category && canReplaceCategory(state.category, category)) {
       state.category = category;
@@ -928,15 +976,6 @@ export async function executeTool(state, name, args, runtime) {
         agentInstruction: isCatalogUnitConfirmed(state)
           ? 'A catalog unit is already confirmed. Stay on that unit: sell it with availableFrom + priceVariants. Do not switch to sharing/private_apartment/postponed.'
           : `Unit ${state.unitNumber} is in focus. Do not activate sharing/private_apartment/postponed. If lookup not_found — search_apartments with known filters for alternatives.`,
-      };
-    }
-    if (next === 'sharing' && isCatalogRoomType(state)) {
-      return {
-        ok: false,
-        activeScenario: state.activeScenario,
-        error: 'catalog_room_type',
-        agentInstruction:
-          'Client asked for catalog Single/Ensuite room. Stay on main and call search_apartments — do not activate sharing.',
       };
     }
     if (
@@ -1092,6 +1131,20 @@ export async function executeTool(state, name, args, runtime) {
     const gated = handoffSearchGate(state, a.reason);
     if (gated && !oobDone) return { ...gated };
 
+    state.statusConnected = false;
+    state.extras.botChatStatus = 'disconnected';
+    state.extras.leftChat = true;
+    let statusCrm = { ok: true, stub: !crmWritesAllowed(state), sandbox: Boolean(state.extras?.sandbox) };
+    try {
+      if (crmWritesAllowed(state)) statusCrm = await writeChatStatus(state, 'disconnected');
+    } catch (err) {
+      statusCrm = { ok: false, stub: false, error: err.message };
+    }
+    state.extras.crmWrites = [
+      ...(state.extras.crmWrites || []),
+      { tool: 'set_wikibot_in_chat_status', status: 'disconnected', source: 'leave_chat', ...statusCrm },
+    ];
+
     let crm = { ok: true, stub: !crmWritesAllowed(state), sandbox: Boolean(state.extras?.sandbox) };
     try {
       if (crmWritesAllowed(state)) crm = await writeLeaveSnapshot(state);
@@ -1112,8 +1165,10 @@ export async function executeTool(state, name, args, runtime) {
       stub: Boolean(crm.stub),
       sandbox: Boolean(crm.sandbox),
       left: true,
+      status: 'disconnected',
       dealId: state.dealId || '',
       crm,
+      statusCrm,
     };
   }
 

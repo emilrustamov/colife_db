@@ -22,6 +22,8 @@ const PREFER_CATEGORY = olBotConfig.search.preferCategory;
  * @property {string} [move_in_date]
  * @property {boolean} [areaFlexible]
  * @property {number} [guests]
+ * @property {boolean} [family]
+ * @property {boolean} [hasChild]
  */
 
 /**
@@ -350,6 +352,24 @@ export function normalizeMoveInDate(value) {
   while (d.getTime() < today.getTime()) {
     d = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
   }
+  return formatDdMmYyyyDate(d);
+}
+
+/**
+ * Shift a move-in date by N calendar months (DD-MM-YYYY).
+ *
+ * @param {string|null|undefined} value
+ * @param {number} [months]
+ * @returns {string|null}
+ */
+export function addMonthsToMoveInDate(value, months = 1) {
+  const normalized = normalizeMoveInDate(value);
+  if (!normalized) return null;
+  const parsed = parseIsoDate(normalized);
+  if (!parsed) return null;
+  const n = Number(months);
+  if (!Number.isFinite(n)) return null;
+  const d = new Date(parsed.getFullYear(), parsed.getMonth() + n, parsed.getDate());
   return formatDdMmYyyyDate(d);
 }
 
@@ -764,6 +784,111 @@ export function extractDaysToCheckin(text) {
 }
 
 /**
+ * Whole months between two calendar dates (end after start; year-roll if needed).
+ *
+ * @param {Date|null} start
+ * @param {Date|null} end
+ * @returns {number|undefined}
+ */
+function monthsBetweenStay(start, end) {
+  if (!start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return undefined;
+  }
+  let e = end;
+  if (e.getTime() <= start.getTime()) {
+    e = new Date(e.getFullYear() + 1, e.getMonth(), e.getDate());
+  }
+  const days = Math.round((e.getTime() - start.getTime()) / 86400000);
+  if (days < 20) return undefined;
+  const months = Math.max(1, Math.round(days / 30.437));
+  return months > 24 ? undefined : months;
+}
+
+/**
+ * Stay window from→to (mid Feb–mid June, Feb to June, 15 Feb–15 Jun).
+ * Explicit «N months» wins for period; start feeds move-in when no other date.
+ *
+ * @param {string} text
+ * @returns {{ period: number, startDay: number, startMonth: number }|undefined}
+ */
+export function extractStayWindow(text) {
+  const t = String(text || '');
+  if (!t.trim()) return undefined;
+  const mid = '(?:mid[-\\s]?|middle\\s+of\\s+|середин[аеы]\\s+)';
+  const mon = `(?:(${MONTH_EN_RE})\\b|(${MONTH_RU_RE})[а-яё]*)`;
+  const sep = '(?:\\s*[-–—]\\s*|\\s+(?:to|till|until|through|по|до)\\s+)';
+
+  let m = t.match(
+    new RegExp(
+      `(?:(?:from|с)\\s+)?(${mid})?${mon}${sep}(${mid})?${mon}`,
+      'iu',
+    ),
+  );
+  if (m) {
+    const startMon = monthIndexFromName(m[2] || m[3]);
+    const endMon = monthIndexFromName(m[5] || m[6]);
+    if (startMon >= 0 && endMon >= 0 && startMon !== endMon) {
+      const startDay = m[1] ? 15 : 1;
+      const endDay = m[4] ? 15 : 1;
+      const months = monthsBetweenStay(
+        calendarDate(startDay, startMon),
+        calendarDate(endDay, endMon),
+      );
+      if (months != null) return { period: months, startDay, startMonth: startMon };
+    }
+  }
+
+  m = t.match(
+    new RegExp(
+      `(\\d{1,2})(?:st|nd|rd|th)?\\s+${mon}${sep}(\\d{1,2})(?:st|nd|rd|th)?\\s+${mon}`,
+      'iu',
+    ),
+  );
+  if (m) {
+    const startMon = monthIndexFromName(m[2] || m[3]);
+    const endMon = monthIndexFromName(m[5] || m[6]);
+    const startDay = Number.parseInt(m[1], 10);
+    const endDay = Number.parseInt(m[4], 10);
+    if (startMon >= 0 && endMon >= 0 && startDay >= 1 && endDay >= 1) {
+      const months = monthsBetweenStay(
+        calendarDate(startDay, startMon),
+        calendarDate(endDay, endMon),
+      );
+      if (months != null) {
+        return { period: months, startDay, startMonth: startMon };
+      }
+    }
+  }
+
+  m = t.match(
+    /(?:from|с)\s*(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\s*(?:to|till|until|по|до|-|–|—)\s*(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?/i,
+  );
+  if (m) {
+    let y1 = m[3] != null ? Number.parseInt(m[3], 10) : undefined;
+    let y2 = m[6] != null ? Number.parseInt(m[6], 10) : undefined;
+    if (y1 != null && y1 < 100) y1 += 2000;
+    if (y2 != null && y2 < 100) y2 += 2000;
+    const startDay = Number.parseInt(m[1], 10);
+    const startMonth = Number.parseInt(m[2], 10) - 1;
+    const months = monthsBetweenStay(
+      calendarDate(startDay, startMonth, y1),
+      calendarDate(Number.parseInt(m[4], 10), Number.parseInt(m[5], 10) - 1, y2),
+    );
+    if (months != null) return { period: months, startDay, startMonth };
+  }
+
+  return undefined;
+}
+
+/**
+ * @param {string} text
+ * @returns {number|undefined}
+ */
+export function extractPeriodFromDateRange(text) {
+  return extractStayWindow(text)?.period;
+}
+
+/**
  * @param {string} text
  * @param {number|null|undefined} [botId] handbook scope
  * @param {number|null|undefined} [portalId] catalog scope
@@ -833,13 +958,37 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
   else if (/на\s*месяц|for\s*a?\s*month|1\s*month|one\s*month|a\s*month/i.test(t)) period = 1;
   else if (/(?:two|2)\s*months?|(?:three|3)\s*months?/i.test(t)) {
     period = /\bthree\b|\b3\b/i.test(t) ? 3 : 2;
-  } else if (/год|year|ejari/i.test(t)) period = 12;
+  }   else if (/год|year|ejari/i.test(t)) period = 12;
+
+  const stayWindow = extractStayWindow(t);
+  if (period == null && stayWindow) period = stayWindow.period;
 
   let guests;
-  if (/на\s*двоих|2\s*(человек|чел|people|persons|guests)|двое|couple|for\s*two/i.test(t)) {
+  let family = false;
+  let hasChild = false;
+  const adultsChild = t.match(
+    /(\d+)\s*adults?\s*(?:\+|and|&)?\s*(\d+)\s*(?:children|child|kids?)/i,
+  );
+  const adultsPlusChild = t.match(
+    /(\d+)\s*adults?\s*[+]?\s*(?:and\s+)?(?:a\s+)?(?:child|kid)\b/i,
+  );
+  if (adultsChild) {
+    guests = Number.parseInt(adultsChild[1], 10) + Number.parseInt(adultsChild[2], 10);
+    family = true;
+    hasChild = true;
+  } else if (adultsPlusChild) {
+    guests = Number.parseInt(adultsPlusChild[1], 10) + 1;
+    family = true;
+    hasChild = true;
+  } else if (/\b(?:child|children|kids?|семья|с\s+реб[её]н|с\s+детьми)\b/i.test(t)) {
+    hasChild = true;
+    family = true;
+    const adultsOnly = t.match(/(\d+)\s*adults?/i);
+    if (adultsOnly) guests = Number.parseInt(adultsOnly[1], 10) + 1;
+  } else if (/на\s*двоих|2\s*(человек|чел|people|persons|guests|adults?)|двое|couple|for\s*two/i.test(t)) {
     guests = 2;
   } else {
-    const guestsMatch = t.match(/(\d+)\s*(человек|чел|people|persons|guests)/i);
+    const guestsMatch = t.match(/(\d+)\s*(человек|чел|people|persons|guests|adults?)/i);
     if (guestsMatch) guests = Number.parseInt(guestsMatch[1], 10);
   }
 
@@ -848,7 +997,10 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
       t,
     );
 
-  const daysToCheckin = extractDaysToCheckin(t);
+  let daysToCheckin = extractDaysToCheckin(t);
+  if (daysToCheckin == null && stayWindow) {
+    daysToCheckin = daysUntilDate(stayWindow.startDay, stayWindow.startMonth);
+  }
   const area = matchAreasInText(t, argsBotId, argsPortalId);
 
   return {
@@ -858,6 +1010,8 @@ export function extractSearchArgs(text, botId = null, portalId = null) {
     ...(period != null ? { period } : {}),
     ...(daysToCheckin != null ? { days_to_checkin: daysToCheckin } : {}),
     ...(guests != null ? { guests } : {}),
+    ...(family ? { family: true } : {}),
+    ...(hasChild ? { hasChild: true } : {}),
     ...(areaFlexible ? { areaFlexible: true } : {}),
     exclude_ids: [],
   };
@@ -908,27 +1062,46 @@ export function convertPriceVariants(item) {
 }
 
 /**
- * Whether stay length is covered by a ladder band (exact or range). No climb to another rung.
+ * Stay months to try for ladder/search. Whole months → itself; 3.5 → [3, 4].
+ *
+ * @param {number|null|undefined} period
+ * @returns {number[]}
+ */
+export function periodCandidates(period) {
+  const p = Number(period);
+  if (!Number.isFinite(p) || p <= 0) return [];
+  if (p < 1) return [p];
+  const rounded = Math.round(p);
+  if (Math.abs(p - rounded) < 1e-9) return [rounded];
+  const lo = Math.max(1, Math.floor(p));
+  const hi = Math.ceil(p);
+  return lo === hi ? [lo] : [lo, hi];
+}
+
+/**
+ * Whether stay length is covered by a ladder band (exact or nearest whole months).
  *
  * @param {Array<{period:number, periodMax?:number, price?:number}>} priceVariants
  * @param {number|null|undefined} period
  * @returns {boolean}
  */
 export function periodCoveredByLadder(priceVariants, period) {
-  if (period == null || !Number.isFinite(Number(period)) || Number(period) <= 0) return false;
-  const stay = Number(period);
-  for (const pv of priceVariants || []) {
-    const min = Number(pv.period);
-    const max = pv.periodMax != null ? Number(pv.periodMax) : min;
-    if (!Number.isFinite(min)) continue;
-    if (stay >= min && stay <= (Number.isFinite(max) ? max : min)) return true;
+  const cands = periodCandidates(period);
+  if (!cands.length) return false;
+  for (const stay of cands) {
+    for (const pv of priceVariants || []) {
+      const min = Number(pv.period);
+      const max = pv.periodMax != null ? Number(pv.periodMax) : min;
+      if (!Number.isFinite(min)) continue;
+      if (stay >= min && stay <= (Number.isFinite(max) ? max : min)) return true;
+    }
   }
   return false;
 }
 
 /**
  * Pick ladder price for a stay length (months). Without period — cheapest rung.
- * With period — only a covering band; no fallback to another rung.
+ * Fractional stay (e.g. 3.5) tries nearest whole months (3 then 4).
  *
  * @param {Array<{period:number, periodMax?:number, price:number}>} priceVariants
  * @param {number|null|undefined} period
@@ -937,14 +1110,15 @@ export function periodCoveredByLadder(priceVariants, period) {
 export function getPriceToCheck(priceVariants, period) {
   if (!priceVariants.length) return null;
   if (period) {
-    const stay = Number(period);
-    if (!Number.isFinite(stay) || stay <= 0) return null;
-    const ranged = priceVariants.find((pv) => {
-      const min = pv.period;
-      const max = pv.periodMax != null ? pv.periodMax : pv.period;
-      return stay >= min && stay <= max;
-    });
-    return ranged ? ranged.price : null;
+    for (const stay of periodCandidates(period)) {
+      const ranged = priceVariants.find((pv) => {
+        const min = pv.period;
+        const max = pv.periodMax != null ? pv.periodMax : pv.period;
+        return stay >= min && stay <= max;
+      });
+      if (ranged) return ranged.price;
+    }
+    return null;
   }
   return Math.min(...priceVariants.map((item) => item.price));
 }

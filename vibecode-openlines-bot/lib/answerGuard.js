@@ -1,6 +1,9 @@
-import { wantsOperator } from './reply.js';
+import { wantsBookingHandoff, wantsOperator } from './reply.js';
 import { isCatalogUnitConfirmed } from './scenarios.js';
 import { apartmentTypeFromRooms } from './types.js';
+
+const BOT_SELF_BOOK_RE =
+  /(?:would you like me to|shall i|can i|let me|i('?ll| will| can)|we can)\s+(?:proceed with (?:the )?book|book(?:ing)?(?:\s+(?:it|this|for you))?|arrange (?:the )?(?:book|view)|handle (?:the )?book)|proceed with the booking for you|я\s+(?:могу\s+)?(?:оформ|провед|заброн)|оформить\s+бронь\s+за\s+вас|провести\s+бронирован/i;
 
 const PLURAL_OPTIONS_RE =
   /\b(several|a few|some|multiple|a couple of)\s+(options?|variants?|apartments?|rooms?|units?)\b/i;
@@ -155,29 +158,11 @@ export function oobLeaveGate(state) {
  * @returns {null|{ ok: false, blocked: true, error: string, agentInstruction: string }}
  */
 export function sharingLeaveGate(state, leaveReason = null) {
+  void leaveReason;
   const sharing = state.activeScenario === 'sharing' || state.category === 'sharing';
   if (!sharing) return null;
-  const lines = Array.isArray(state.transcript) ? state.transcript : [];
-  let lastUser = '';
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (String(lines[i]).startsWith('User: ')) {
-      lastUser = String(lines[i]).slice(6);
-      break;
-    }
-  }
-  if (wantsOperator(lastUser)) return null;
-  if (state.residents) return null;
-  const reason = String(leaveReason || '');
-  if (/передаю специалисту по sharing|sharing\s+specialist|specialist\s+for\s+sharing/i.test(reason)) {
-    return null;
-  }
-  return {
-    ok: false,
-    blocked: true,
-    error: 'sharing_residents_required',
-    agentInstruction:
-      'Sharing: ask how many people will stay (residents) before leave_chat. Do not say “one moment” or hand off without that answer. Scripted leave reason may be «передаю специалисту по sharing».',
-  };
+  // Same leave rules as private_apartment: handoffSearchGate / operator intent — not early specialist.
+  return null;
 }
 
 /**
@@ -209,7 +194,7 @@ export function unitFitLeaveGate(state) {
       break;
     }
   }
-  if (wantsOperator(lastUser)) return null;
+  if (wantsOperator(lastUser) || wantsBookingHandoff(lastUser)) return null;
   if (
     /\b(other|another)\s+(unit|option|apartment|room|variant)|друг(ой|ие|ую)\s+вариант|альтернатив|другие вариант|else\s+(please|options?)/i
       .test(lastUser)
@@ -366,6 +351,53 @@ export function nextMissingQualifyNoticeKey(state) {
 }
 
 /**
+ * Core qualify slots still missing (move-in / period / budget).
+ *
+ * @param {import('./state.js').DialogState} state
+ * @returns {number}
+ */
+export function countMissingCoreQualify(state) {
+  let n = 0;
+  if (!(state.routingMoveInDate || state.savedMoveInDate || state.extras?.days_to_checkin != null)) {
+    n += 1;
+  }
+  if (!(Number(state.period) >= 1)) n += 1;
+  if (!(Number(state.budget) > 0)) n += 1;
+  return n;
+}
+
+/**
+ * Client mentions a photo/image the bot cannot see.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeImageMention(text) {
+  const t = String(text || '');
+  return (
+    /\b(photo|photos|picture|pictures|image|images|screenshot|pic|pics)\b/i.test(t)
+    || /(?:^|[^\p{L}\p{N}])(?:фото|картинк\p{L}*|изображен\p{L}*|скрин\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(t)
+    || /\[\s*image\s*\]|attached (?:a |an )?(?:photo|image|picture)/i.test(t)
+  );
+}
+
+/**
+ * Non-catalog URLs only (Instagram / site dump) with little free text.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeNonCatalogLinkDump(text) {
+  const t = String(text || '').trim();
+  const urls = t.match(/https?:\/\/[^\s)\]]+/gi) || [];
+  if (!urls.length) return false;
+  const allForeign = urls.every((u) => !/colife\.(?:hk|ae)|\/tproduct\//i.test(u));
+  if (!allForeign) return false;
+  const rest = t.replace(/https?:\/\/[^\s)\]]+/gi, ' ').replace(/\s+/g, ' ').trim();
+  return rest.length < 48;
+}
+
+/**
  * Reply language mismatches locked dialog language.
  *
  * @param {import('./state.js').DialogState} state
@@ -410,6 +442,16 @@ export function guardMakeAnswer(state, text, runtime = null) {
       error: 'wait_without_action',
       agentInstruction:
         'Do not tell the client to wait. Call search_apartments / get_apartment / the next script step and send a concrete reply with options or the next question.',
+    };
+  }
+
+  if (BOT_SELF_BOOK_RE.test(t)) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'bot_self_book',
+      agentInstruction:
+        'Never offer to book/view yourself. Call leave_chat and send skill:client_notices#handoff (terminal A). Operator handles booking.',
     };
   }
 
@@ -590,7 +632,7 @@ export function guardMakeAnswer(state, text, runtime = null) {
   const recentLinks = (state.shownLinks || []).slice(-5);
   const searchJustRan = Boolean(runtime?.searchedThisTurn) || (Number.isFinite(n) && n > 0);
 
-  if (searchJustRan && recentLinks.length) {
+  if (searchJustRan && recentLinks.length && Number(n) > 0) {
     const hasLink = /https?:\/\//i.test(t) || recentLinks.some((link) => t.includes(link));
     if (!hasLink) {
       return {
@@ -598,7 +640,7 @@ export function guardMakeAnswer(state, text, runtime = null) {
         blocked: true,
         error: 'links_required',
         agentInstruction:
-          `Include option link(s) in make_answer. N=${Number.isFinite(n) ? n : recentLinks.length}. Links: ${recentLinks.join(' ')}`,
+          `Include option link(s) in make_answer. N=${n}. Links: ${recentLinks.join(' ')}`,
       };
     }
   }

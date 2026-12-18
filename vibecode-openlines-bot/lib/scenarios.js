@@ -1,11 +1,16 @@
 import { canReplaceCategory } from './categories.js';
 import { loadApartments } from './catalog.js';
 import { getBotSettingJson } from './settings.js';
-import { apartmentTypeFromRooms, roomsFromCatalogType } from './types.js';
+import {
+  APARTMENT_TYPE_CODES,
+  apartmentTypeFromRooms,
+  roomsFromCatalogType,
+} from './types.js';
 import { hasOfferRejectReason, localizeReplyTypeLabels, looksLikeOfferReject } from './reply.js';
 import {
   classifyBudgetTarget,
   daysToCheckinFromMoveInDate,
+  extractApartmentIdsFromUrl,
   extractDaysToCheckin,
   extractSearchArgs,
   parseIsoDate,
@@ -166,29 +171,32 @@ export function isCatalogRoomType(state) {
 }
 
 /**
- * Sharing lead for catalog guards (route or explicit room).
+ * Sharing lead: scenario/category or room / Single / Ensuite intent.
  *
  * @param {import('./state.js').DialogState} state
  * @returns {boolean}
  */
 export function isSharingLead(state) {
-  if (isCatalogRoomType(state)) return false;
-  return isSharingRoute(state) || state.apartmentType === 'room';
+  const apt = String(state.apartmentType || '');
+  return (
+    isSharingRoute(state)
+    || apt === 'room'
+    || apt === 'single_room'
+    || apt === 'ensuite_room'
+    || isCatalogRoomType(state)
+  );
 }
 
 /**
- * Block apartment catalog tools for sharing/room leads.
+ * Sharing uses catalog Single/Ensuite search (same as private_apartment flow).
+ * Kept for call sites; always allows catalog tools.
  *
  * @param {import('./state.js').DialogState} state
  * @returns {false|{ error: string, agentInstruction: string }}
  */
 export function blockApartmentCatalogTools(state) {
-  if (!isSharingLead(state)) return false;
-  return {
-    error: 'sharing_no_catalog',
-    agentInstruction:
-      'Sharing/room lead: catalog has apartments only. Do not quote room prices. Collect missing params, qualify_lead(sharing), terminal A — no search/get_min_price.',
-  };
+  void state;
+  return false;
 }
 
 /**
@@ -198,10 +206,22 @@ export function blockApartmentCatalogTools(state) {
 export function resolveApartmentType(state) {
   // Room wins only on an active sharing route (stale types must not override).
   if (isSharingRoute(state) && state.apartmentType === 'room') return 'room';
-  if (Array.isArray(state.types) && state.types.length) {
-    return apartmentTypeFromRooms(state.types[0]);
+  const aptKey = String(state.apartmentType || '');
+  const types = Array.isArray(state.types)
+    ? state.types.map(Number).filter((n) => Number.isFinite(n))
+    : [];
+  // Generic "apartment" must not collapse to studio just because the search pool starts with 0.
+  if (aptKey === 'apartment') {
+    if (types.length === 1 && APARTMENT_TYPE_CODES.includes(types[0])) {
+      return apartmentTypeFromRooms(types[0]);
+    }
+    return 'apartment';
   }
-  if (state.apartmentType) return String(state.apartmentType);
+  if (types.length === 1) {
+    return apartmentTypeFromRooms(types[0]);
+  }
+  if (aptKey) return aptKey;
+  if (types.length) return apartmentTypeFromRooms(types[0]);
   if (isSharingRoute(state)) return 'room';
   return null;
 }
@@ -255,15 +275,15 @@ export function looksLikeWholeApartment(text) {
 
 export function looksLikeRoomRequest(text) {
   const t = String(text || '');
-  // Catalog products (HK Single/Ensuite, whole apartments) are not sharing leads.
+  // Whole apartments stay off sharing; Single/Ensuite/room → sharing catalog search.
   if (
-    /(?:^|[^\p{L}\p{N}])(?:ensuite(?:\s+room)?|single\s+room|private\s+room|studio|[1-3]\s*-?\s*br|[1-3]\s*-?\s*bedrooms?|bedroom\s*apartment|квартир\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+    /(?:^|[^\p{L}\p{N}])(?:studio|[1-3]\s*-?\s*br|[1-3]\s*-?\s*bedrooms?|bedroom\s*apartment|квартир\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
       t,
     )
   ) {
     return false;
   }
-  return /(?:^|[^\p{L}\p{N}])(?:rooms?|bedspaces?|bed\s*spaces?|partition|master[-\s]?rooms?|shared\s*rooms?|shared\s*accommodation|co-?living|комнат[аыуе]|койк\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
+  return /(?:^|[^\p{L}\p{N}])(?:ensuite(?:\s+room)?|single\s*rooms?|private\s+room|rooms?|bedspaces?|bed\s*spaces?|partition|master[-\s]?rooms?|shared\s*rooms?|shared\s*accommodation|co-?living|комнат[аыуе]|койк\p{L}*)(?=[^\p{L}\p{N}]|$)/iu.test(
     t,
   );
 }
@@ -436,15 +456,26 @@ export function hydrateStateFromText(state, text, opts = {}) {
     state.area = args.area.map(String);
   }
   if (args.guests != null && !state.residents) {
-    if (args.guests <= 1) state.residents = 'alone';
+    if (args.family || args.hasChild) state.residents = 'family';
+    else if (args.guests <= 1) state.residents = 'alone';
     else if (args.guests === 2) state.residents = 'couple';
     else state.residents = 'friends';
   }
   if (!state.residents) {
-    if (/\b(myself|alone|1\s*person|one\s*person|один|одна|solo)\b/i.test(text)) state.residents = 'alone';
-    else if (/\b(couple|двое|пара|for\s*two|2\s*people)\b/i.test(text)) state.residents = 'couple';
-    else if (/\b(family|семь)\b/i.test(text)) state.residents = 'family';
-    else if (/\b(friends|друзья)\b/i.test(text)) state.residents = 'friends';
+    if (
+      /\b(?:child|children|kids?|семья|с\s+реб[её]н|с\s+детьми)\b/i.test(text)
+      || /\b\d+\s*adults?\b/i.test(text) && /\b(?:child|children|kids?)\b/i.test(text)
+    ) {
+      state.residents = 'family';
+    } else if (/\b(myself|alone|1\s*person|one\s*person|один|одна|solo)\b/i.test(text)) {
+      state.residents = 'alone';
+    } else if (/\b(couple|двое|пара|for\s*two|2\s*people|2\s*adults?)\b/i.test(text)) {
+      state.residents = 'couple';
+    } else if (/\b(family|семь)\b/i.test(text)) {
+      state.residents = 'family';
+    } else if (/\b(friends|друзья)\b/i.test(text)) {
+      state.residents = 'friends';
+    }
   }
   if (args.days_to_checkin != null) {
     state.extras.days_to_checkin = args.days_to_checkin;
@@ -468,19 +499,31 @@ export function hydrateStateFromText(state, text, opts = {}) {
   const unitInFocus = isUnitInFocus(state);
 
   if (looksLikeRoomRequest(text) && !unitInFocus) {
-    state.apartmentType = 'room';
-    state.types = [];
+    if (/\bensuite(?:\s+room)?\b/i.test(text)) {
+      state.apartmentType = 'ensuite_room';
+      state.types = [11];
+    } else if (/\bsingle\s*rooms?\b/i.test(text)) {
+      state.apartmentType = 'single_room';
+      state.types = [10];
+    } else {
+      state.apartmentType = 'room';
+      state.types = [];
+    }
   } else if (Array.isArray(args.types) && args.types.length) {
     state.apartmentType = apartmentTypeFromRooms(args.types[0]);
+    const shareType = ['room', 'single_room', 'ensuite_room'].includes(String(state.apartmentType || ''));
     if (
       state.activeScenario === 'sharing'
       && state.apartmentType
-      && state.apartmentType !== 'room'
+      && !shareType
     ) {
       route(null);
       if (state.category === 'sharing') state.category = null;
     }
-  } else if (looksLikeWholeApartment(text) && state.apartmentType !== 'room') {
+  } else if (
+    looksLikeWholeApartment(text)
+    && !['room', 'single_room', 'ensuite_room'].includes(String(state.apartmentType || ''))
+  ) {
     state.apartmentType = 'apartment';
     if (state.activeScenario === 'sharing') {
       route(null);
@@ -900,7 +943,10 @@ export function extractUnitNumber(text) {
   const m =
     t.match(/\b(?:unit|юнит)\s*[#:]?\s*(\d+(?:[./-]\d+[a-zA-Z]?)*)\b/i)
     || t.match(/\b(\d{1,4}\.\d{1,3})\b/);
-  return m ? m[1] : null;
+  if (m) return m[1];
+  const fromUrl = extractApartmentIdsFromUrl(t);
+  if (fromUrl.length) return String(fromUrl[0]);
+  return null;
 }
 
 /**

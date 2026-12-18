@@ -242,6 +242,13 @@ test('wait-only reply is blocked', () => {
   const mid = guardMakeAnswer(state, 'Конечно. One moment', {});
   assert.equal(mid.ok, false);
   assert.equal(mid.error, 'wait_without_action');
+  const selfBook = guardMakeAnswer(
+    state,
+    'Yes, you can! Would you like me to proceed with the booking for you?',
+    {},
+  );
+  assert.equal(selfBook.ok, false);
+  assert.equal(selfBook.error, 'bot_self_book');
 });
 
 test('short EN reply blocked when language=ru', () => {
@@ -288,35 +295,13 @@ test('fitsMoveIn false blocks fit claims and leave', async () => {
   assert.equal(leave.error, 'unit_fit_block');
 });
 
-test('sharingLeaveGate requires residents unless scripted reason', async () => {
+test('sharingLeaveGate allows private_apartment-style leave gates only', () => {
   const state = createDialogState();
   state.activeScenario = 'sharing';
   state.category = 'sharing';
   state.transcript = ['User: master room'];
-  assert.equal(sharingLeaveGate(state)?.error, 'sharing_residents_required');
-  assert.equal(sharingLeaveGate(state, 'передаю специалисту по sharing'), null);
-  state.residents = 'alone';
   assert.equal(sharingLeaveGate(state), null);
-  state.residents = null;
-  const runtime = { pendingAnswers: [], pendingHandoff: null };
-  const leave = await executeTool(state, 'leave_chat', { reason: 'early' }, runtime);
-  assert.equal(leave.blocked, true);
-  assert.equal(leave.error, 'sharing_residents_required');
-  const invented = await executeTool(
-    state,
-    'leave_chat',
-    { reason: 'early', residents: 'alone' },
-    runtime,
-  );
-  assert.equal(invented.blocked, true);
-  assert.equal(invented.error, 'sharing_residents_required');
-  const scripted = await executeTool(
-    state,
-    'leave_chat',
-    { reason: 'передаю специалисту по sharing' },
-    runtime,
-  );
-  assert.equal(scripted.left, true);
+  assert.equal(sharingLeaveGate(state, 'передаю специалисту по sharing'), null);
 });
 
 test('tenantIssue blocks qualify questions', () => {
@@ -582,4 +567,27 @@ test('non_target leave requires goodbye', async () => {
   runtime.pendingAnswers = ['Спасибо за обращение, хорошего дня!'];
   const leave = await executeTool(state, 'leave_chat', { reason: 'done' }, runtime);
   assert.equal(leave.left, true);
+});
+
+test('leave_chat always sets wikibot status disconnected', async () => {
+  const state = createDialogState();
+  state.statusConnected = true;
+  state.extras.botChatStatus = 'connected';
+  state.extras.sandbox = true;
+  state.extras.routedByCode = true;
+  state.activeScenario = 'sharing';
+  state.category = 'sharing';
+  state.residents = 'alone';
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const leave = await executeTool(
+    state,
+    'leave_chat',
+    { reason: 'передаю специалисту по sharing' },
+    runtime,
+  );
+  assert.equal(leave.left, true);
+  assert.equal(leave.status, 'disconnected');
+  assert.equal(state.statusConnected, false);
+  assert.equal(state.extras.botChatStatus, 'disconnected');
+  assert.equal(state.extras.leftChat, true);
 });

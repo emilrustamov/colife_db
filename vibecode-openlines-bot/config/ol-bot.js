@@ -4,7 +4,7 @@
 export default {
   search: {
     maxResults: 3,
-    priceFlex: 1.3,
+    priceFlex: 1.1,
     preferRentType: 'R2R',
     preferCategory: 'A',
   },

@@ -64,7 +64,10 @@ test('booking handoff detection', () => {
   assert.equal(wantsBookingHandoff('записываюсь на просмотр'), true);
   assert.equal(wantsBookingHandoff('берём'), true);
   assert.equal(wantsBookingHandoff('ready to book'), true);
+  assert.equal(wantsBookingHandoff('2 is good, can i book it ?'), true);
+  assert.equal(wantsBookingHandoff('can I book this room'), true);
   assert.equal(wantsBookingHandoff('how much is rent'), false);
+  assert.equal(wantsBookingHandoff('2 is good'), false);
 });
 
 test('model reply parsing and outside-kb handoff', () => {

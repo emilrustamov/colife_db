@@ -6,6 +6,7 @@ import {
   clampToOneQuestion,
   clampToMaxQuestions,
   enrichStateForLeave,
+  extractUnitNumber,
   hydrateStateFromText,
   computePostponedFromDate,
   isBareGreeting,
@@ -22,6 +23,7 @@ import {
   looksLikeShortTerm,
   looksLikeTenantIssue,
   prepareClientAnswer,
+  resolveApartmentType,
   stayDurationFromPeriod,
   stripLeadingGreetingOpener,
 } from '../lib/scenarios.js';
@@ -31,6 +33,57 @@ import { unitFitsMoveIn } from '../lib/searchApartment.js';
 import { warmTestHandbooks } from './helpers.js';
 
 warmTestHandbooks();
+
+test('tproduct link and adults+child hydrate unit focus and family', () => {
+  assert.equal(
+    extractUnitNumber(
+      'https://colife.hk/tproduct/791862827053-single-room-bowring-st-jordan 2 adults+ 1 child',
+    ),
+    '791862827053',
+  );
+  setApartmentsCache(
+    [
+      {
+        uid: '791862827053',
+        apartmentId: 791862827053,
+        unitNumber: '150',
+        sku: '150',
+        title: 'Single Room, Bowring St, Jordan',
+        type: 'Single room',
+        area: 'Jordan',
+        link: 'https://colife.hk/tproduct/791862827053-single-room-bowring-st-jordan',
+        availableFrom: 'December',
+        price: 9520,
+        priceVariants: [{ period: '1-2 months', price: '9520' }],
+        text: '',
+      },
+    ],
+    2,
+  );
+  const state = createDialogState();
+  state.extras.botDbId = 2;
+  state.extras.portalId = 2;
+  state.unitNumber = extractUnitNumber(
+    'https://colife.hk/tproduct/791862827053-single-room-bowring-st-jordan 2 adults+ 1 child',
+  );
+  const hit = ensureUnitCatalogLookup(state);
+  assert.ok(hit);
+  assert.equal(state.unitLookupStatus, 'found');
+  assert.equal(state.unitNumber, '150');
+  hydrateStateFromText(state, 'https://colife.hk/tproduct/791862827053-single-room-bowring-st-jordan 2 adults+ 1 child', {
+    postponedFromDate: '2027-04-18',
+  });
+  assert.equal(state.residents, 'family');
+  const missing = createDialogState();
+  missing.extras.botDbId = 2;
+  missing.extras.portalId = 2;
+  missing.unitNumber = extractUnitNumber(
+    'https://colife.hk/tproduct/964912417122-single-room-27-paterson-st-causeway-bay',
+  );
+  assert.equal(missing.unitNumber, '964912417122');
+  assert.equal(ensureUnitCatalogLookup(missing), null);
+  assert.equal(missing.unitLookupStatus, 'not_found');
+});
 
 test('room request ignores N-bedroom apartments', () => {
   assert.equal(looksLikeRoomRequest('I want a master-room from 20 november'), true);
@@ -161,15 +214,58 @@ test('stale types do not overwrite sharing room on leave', () => {
   assert.equal(state.extras.leaveSnapshot.apartment_type, 'room');
 });
 
-test('sharing lead cannot search or get apartment min_price', async () => {
+test('sharing lead searches Single/Ensuite pool not apartments', async () => {
+  setApartmentsCache(
+    [
+      {
+        apartmentId: 10,
+        uid: 10,
+        title: 'Single Room Test',
+        type: 'Single room',
+        area: 'Jordan',
+        link: 'https://colife.hk/tproduct/10',
+        availableFrom: 'December',
+        rentType: 'R2R',
+        category: 'A',
+        price: 9000,
+        priceVariants: [{ period: '1-2 months', price: '9000' }],
+      },
+      {
+        apartmentId: 1,
+        uid: 1,
+        title: 'Studio Test',
+        type: 'Studio',
+        area: 'Central',
+        link: 'https://colife.hk/tproduct/1',
+        availableFrom: 'December',
+        rentType: 'R2R',
+        category: 'A',
+        price: 20000,
+        priceVariants: [{ period: '1-2 months', price: '20000' }],
+      },
+    ],
+    1,
+  );
   const state = createDialogState();
+  state.extras.portalId = 1;
   activateScenario(state, 'sharing');
   state.apartmentType = 'room';
+  state.budget = 15000;
+  state.period = 1;
+  state.routingMoveInDate = '18-12-2026';
   const runtime = { pendingAnswers: [] };
-  const search = await executeTool(state, 'search_apartments', { area: ['JLT'], price: 4000 }, runtime);
-  assert.equal(search.error, 'sharing_no_catalog');
-  const min = await executeTool(state, 'get_min_price', { types: [0] }, runtime);
-  assert.equal(min.error, 'sharing_no_catalog');
+  const search = await executeTool(
+    state,
+    'search_apartments',
+    { price: 15000, period: 1, types: [], move_in_date: '18-12-2026' },
+    runtime,
+  );
+  assert.deepEqual(state.types, [10, 11]);
+  assert.ok((search.apartments || []).length >= 1);
+  assert.ok((search.apartments || []).every((row) => /single|ensuite/i.test(String(row.apartment?.type || ''))));
+  const min = await executeTool(state, 'get_min_price', { types: [] }, runtime);
+  assert.equal(min.error, undefined);
+  assert.ok(Number(min.min_price) > 0);
 });
 
 test('postponed threshold and unit availability fit', () => {
@@ -443,21 +539,38 @@ test('ищу квартиру sets whole-apartment type and skips room ask', () 
   assert.equal(state.apartmentType, 'apartment');
 });
 
-test('HK single/ensuite room is catalog search, not sharing', async () => {
-  assert.equal(looksLikeRoomRequest('I want a single room in HKU'), false);
-  assert.equal(looksLikeRoomRequest('ensuite room Causeway Bay'), false);
+test('generic apartment intent stays apartment when search pool is studio–3BR', () => {
+  const state = createDialogState();
+  state.apartmentType = 'apartment';
+  state.types = [0, 1, 2, 3];
+  enrichStateForLeave(state);
+  assert.equal(state.apartmentType, 'apartment');
+  assert.equal(resolveApartmentType(state), 'apartment');
+
+  state.types = [0];
+  state.activeScenario = 'out_of_budget';
+  assert.equal(resolveApartmentType(state), 'studio');
+});
+
+test('HK single/ensuite/room routes to sharing catalog search', async () => {
+  assert.equal(looksLikeRoomRequest('I want a single room in HKU'), true);
+  assert.equal(looksLikeRoomRequest('ensuite room Causeway Bay'), true);
   assert.equal(looksLikeRoomRequest('master-room in marina'), true);
+  assert.equal(looksLikeRoomRequest('studio in Central'), false);
   const state = createDialogState();
   state.extras.botDbId = 0;
-  hydrateStateFromText(state, 'single room next week budget 12000');
-  assert.notEqual(state.activeScenario, 'sharing');
+  hydrateStateFromText(state, 'single room next week budget 12000', {
+    postponedFromDate: '2027-04-18',
+  });
+  assert.equal(state.activeScenario, 'sharing');
+  assert.equal(state.apartmentType, 'single_room');
   assert.deepEqual(state.types, [10]);
-  const blocked = await executeTool(state, 'activate_scenario', { scenario: 'sharing' }, {
+  const activated = await executeTool(state, 'activate_scenario', { scenario: 'sharing' }, {
     pendingAnswers: [],
     pendingHandoff: null,
   });
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.error, 'catalog_room_type');
+  assert.equal(activated.ok, true);
+  assert.equal(activated.activeScenario, 'sharing');
 });
 
 test('clampToOneQuestion keeps a single ask', () => {

@@ -150,6 +150,65 @@ test('search_apartments requires budget before first offer', async () => {
   assert.equal(state.searchAttempts || 0, 0);
 });
 
+test('not_found for move-in auto-searches +1 month and offers close dates', async () => {
+  const catalog = [
+    {
+      apartmentId: 1,
+      uid: 1,
+      title: '3BR December',
+      type: '3BR Apartment',
+      area: 'Kennedy Town',
+      link: 'https://colife.hk/tproduct/1',
+      availableFrom: 'December',
+      rentType: 'R2R',
+      category: 'A',
+      price: 27840,
+      priceVariants: [{ period: '1-2 months', price: '27840' }],
+    },
+    {
+      apartmentId: 2,
+      uid: 2,
+      title: 'Studio January',
+      type: 'Studio',
+      area: 'Sai Ying Pun',
+      link: 'https://colife.hk/tproduct/2',
+      availableFrom: 'From 11 January',
+      rentType: 'R2R',
+      category: 'A',
+      price: 22900,
+      priceVariants: [{ period: '1-2 months', price: '22900' }],
+    },
+  ];
+  setApartmentsCache(catalog, 1);
+  const state = createDialogState();
+  state.extras.portalId = 1;
+  state.budget = 25000;
+  state.period = 1;
+  state.apartmentType = 'apartment';
+  state.types = [0, 1, 2, 3];
+  state.routingMoveInDate = '21-12-2026';
+  state.excludeIds = [1];
+  state.shownLinks = ['https://colife.hk/tproduct/1'];
+  const runtime = { pendingAnswers: [], pendingHandoff: null };
+  const hit = await executeTool(
+    state,
+    'search_apartments',
+    {
+      price: 25000,
+      period: 1,
+      types: [0, 1, 2, 3],
+      move_in_date: '21-12-2026',
+      exclude_ids: [1],
+    },
+    runtime,
+  );
+  assert.equal(hit.dateFlexPlusMonth, true);
+  assert.equal(hit.flexMoveIn, '21-01-2027');
+  assert.ok((hit.apartments || []).some((row) => /studio/i.test(String(row.apartment?.type || ''))));
+  assert.match(hit.agentInstruction || '', /close to their move-in|\+1 month/i);
+  assert.equal(state.extras.flexApplied, true);
+});
+
 test('apartment intent searches studio–3BR pool; specific 3br stays [3]', async () => {
   setApartmentsCache(sample, 1);
   const state = createDialogState();
@@ -226,12 +285,11 @@ test('search_apartments keeps Matches only from min on apartment not_found', asy
     runtime,
   );
   assert.equal(miss.error, 'not_found');
-  assert.match(miss.agentInstruction || '', /Do NOT hand off yet|Matches only from/i);
-  assert.match(miss.agentInstruction || '', /whole apartment|do NOT suggest room/i);
-  assert.doesNotMatch(
+  assert.match(
     miss.agentInstruction || '',
-    /No matches for current filters\. In make_answer first state/i,
+    /Do NOT hand off yet|Matches only from|\+1 month|date \(and \+1 month retry\)/i,
   );
+  assert.match(miss.agentInstruction || '', /whole apartment|do NOT suggest room/i);
 });
 
 test('search_apartments keeps shown units excluded even if model clears exclude_ids', async () => {

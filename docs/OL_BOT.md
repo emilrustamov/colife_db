@@ -8,7 +8,7 @@
 - Tenant: `portal_id` на bots / apartments / chats / settings / templates / scope_tools; порталы `ae`/`hk`/`tr` в `portals` (+ `site_url`: colife.ae / colife.hk)
 - Templates / scope_tools / settings / chats scoped по `bot_id` (+ `portal_id`)
 - Sales AE (`colife-rentals`, portal `ae`, 43591 / линия 35)
-- Sales HK (`colife-hong-kong`, portal `hk`, 47785 / линия 37): свой Main/scenarios/tools/skills в админке, HKD, handbook+`field_mapping`+`crm_webhook` в `ol_bot_settings`; сценарии включают `short_term` (минимум 30 дней → Main / отказ → non_target)
+- Sales HK (`colife-hong-kong`, portal `hk`, 47785 / линия **1** `Sales Whatsapp Wazzup - 85256449621`): свой Main/scenarios/tools/skills в админке, HKD, handbook+`field_mapping`+`crm_webhook` в `ol_bot_settings`; сценарии включают `short_term` (минимум 30 дней → Main / отказ → non_target); welcome-bot на линии, после leave → очередь живых операторов (`welcomeBotLeft=queue`)
 - Settings per bot: `catalog_source` (`colife_ae` / `colife_hk`), `crm_webhook`, `field_mapping` (в т.ч. `currency`), `handbook_crm`, `handbook_areas`, `scenario_keys` / `skill_keys` / `tool_keys`
 - Postponed threshold: формула `сегодня + 4 месяца + 1 день` (не setting в админке)
 - Новый бот через UI стартует с пустыми шаблонами в БД и явным `portal_code`
@@ -100,13 +100,23 @@
 
 ## Reliability gates (код, не LLM)
 
-- Unit в тексте → `ensureUnitCatalogLookup` **до** `hydrate`/postponed; факты цены/даты в system (`unitQuote` / `priceForPeriod`)
-- Single/Ensuite (types 10/11) → catalog search; `activate_scenario`/`qualify_lead(sharing)` → `catalog_room_type`
-- Unit in focus (номер в тексте или found) → блок sharing/private/postponed; leave только при confirmed found; not_found + обычная дата → search альтернатив; not_found + дата после postponed threshold → early notice (юнит недоступен + окно брони), без сценария postponed
+- Unit в тексте **или** `/tproduct/…` uid → `extractUnitNumber` + `ensureUnitCatalogLookup` **до** `hydrate`/postponed; hit нормализует `unitNumber` из каталога; miss → `not_found` (юнит всё равно in focus). Факты цены/даты в system (`unitQuote` / `priceForPeriod`)
+- Single/Ensuite / room (types 10/11) → сценарий `sharing`, catalog search только по комнатам; целые apartment/studio/1–3br → `private_apartment` / main pool `[0–3]`
+- AE Sales (`bot_id=1`, весь SoT + имя бота) — **DEPRECATED**, не выравнивать под HK; актуальная модель — HK Sales (`bot_id=2`)
+- Booking/viewing confirm (`can I book`, `забронировать`, `берём`) → ранний terminal A + `notices#handoff` (как просьба оператора); answerGuard режет «I'll book for you» / wait-only отбивки
+- Qualify stall: 3 хода подряд без move-in/period/budget и без полезного catalog/tproduct → terminal A
+- Empty search flex: бюджет `priceFlex=1.1` (+10%); move-in +1 месяц; дробный срок (3.5) → nearest 3 и 4
+- Sharing + residents ≠ alone: оффер без фильтра по жильцам → «условия подтвердит специалист» → terminal A
+- Вложения/фото: `notices#attachment` — бот не анализирует изображения
+- Непонятный контекст / CoT клиенту запрещены (`runtime_gates` + HARD RULE)
+- Stay window `mid Feb–mid June` / `Feb to June` / `15 Feb–15 Jun` → hydrate `period` (месяцы) + move-in со старта range; явный `N months` побеждает
+- Household `2 adults+ 1 child` / `adults and a child` → `guests` + `residents=family`
+- Unit in focus (номер, tproduct uid или found) → блок sharing/private/postponed; leave только при confirmed found **или** operator/booking intent; not_found + обычная дата → search альтернатив; not_found + дата после postponed threshold → early notice (юнит недоступен + окно брони), без сценария postponed
 - Forced search: budget+period и (type или unit in focus); иначе один `ask_type`
 - Fit: `available <= moveIn <= maxMoveIn` (today+14 / available+14); period только покрытый `priceVariants` band
 - Фильтры ready = budget+period (район не обязателен); forced `search_apartments` после tool-loop (не только plain final)
-- `lib/answerGuard.js`: re-ask известных полей; links после search; N=1 без «several»; oob ladder 3→2→1→studio до leave
+- `lib/answerGuard.js`: re-ask известных полей; links после search; N=1 без «several»; oob ladder 3→2→1→studio до leave; `wait_without_action`; `bot_self_book`
+- Клиенту запрещён мыслительный процесс / chain-of-thought (HARD RULE + sanitize исходящего; описано в `skill:runtime_gates`)
 - CRM move-in только через `normalizeMoveInDate` (leave/set_move_in)
 - Шумная речь: Main + runtime HARD RULE → tool normalize; hydrate aliases (HKD/`завтр`/сингл); meta `slots_after_hydrate` / `tools_called` / `reask_key`
 - Вакансии/сотрудничество → early `non_target` в hydrate; язык sticky; RU type labels в tool summarize

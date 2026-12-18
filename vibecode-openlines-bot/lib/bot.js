@@ -13,9 +13,12 @@ import {
   searchFiltersReady,
 } from './tools.js';
 import {
+  countMissingCoreQualify,
   explicitLanguageSwitch,
   guardMakeAnswer,
   looksLikeGoodbye,
+  looksLikeImageMention,
+  looksLikeNonCatalogLinkDump,
   nextMissingQualifyNoticeKey,
 } from './answerGuard.js';
 import { coerceTypesForApartmentIntent } from './types.js';
@@ -32,6 +35,7 @@ import {
   localizeCatalogType,
   parseModelReply,
   shouldHandleMessageEvent,
+  wantsBookingHandoff,
   wantsOperator,
 } from './reply.js';
 import { parseClientNotices, renderClientNotice } from './clientNotices.js';
@@ -935,6 +939,8 @@ export function createBotWorker(config) {
         category: state.category || null,
         scenario: state.activeScenario || null,
       };
+      const slotsBefore = slotsSnapshot(state);
+      const missingBefore = countMissingCoreQualify(state);
       hydrateStateFromText(state, text, {
         postponedFromDate: live.postponedFromDate,
         allowedScenarios,
@@ -969,6 +975,58 @@ export function createBotWorker(config) {
         const hit = ensureUnitCatalogLookup(state);
         if (hit) buildUnitQuote(state, hit);
       }
+
+      const slotsAfter = state.extras.slotsAfterHydrate || {};
+      const advancedQualify = ['budget', 'period', 'move_in', 'type'].some(
+        (k) => Boolean(slotsAfter[k]) && slotsAfter[k] !== slotsBefore[k],
+      )
+        || Boolean(earlyUnit)
+        || Boolean(state.residents);
+      const usefulOption = Boolean(earlyUnit)
+        || /colife\.(?:hk|ae)|\/tproduct\//i.test(text);
+      const missingAfter = countMissingCoreQualify(state);
+      const botHasSpoken = state.transcript.some((l) => String(l).startsWith('Bot: '));
+      if (
+        missingAfter >= 3
+        && missingBefore >= 3
+        && !advancedQualify
+        && !usefulOption
+        && (looksLikeNonCatalogLinkDump(text) || botHasSpoken)
+      ) {
+        state.extras.qualifyStallCount = (Number(state.extras.qualifyStallCount) || 0) + 1;
+      } else if (advancedQualify || usefulOption || missingAfter < 3) {
+        state.extras.qualifyStallCount = 0;
+      }
+    }
+
+    if (
+      !state.handedOff
+      && Number(state.extras?.qualifyStallCount) >= 3
+      && countMissingCoreQualify(state) >= 3
+    ) {
+      const lang = resolveReplyLang(state, text);
+      const notify = await ensureClientOpening(state, lang, await clientNotice('handoff', lang));
+      state.introduced = true;
+      await runTerminal(dialogId, chatId, state, 'A', 'qualify_stall', notify);
+      return;
+    }
+
+    if (
+      !state.handedOff
+      && text
+      && looksLikeImageMention(text)
+      && !extractUnitNumber(text)
+      && !/colife\.(?:hk|ae)|\/tproduct\//i.test(text)
+    ) {
+      const lang = resolveReplyLang(state, text);
+      const notice = await ensureClientOpening(state, lang, await clientNotice('attachment', lang));
+      await deliver(dialogId, state, { message: notice, keyboard: await operatorKeyboard() });
+      state.transcript.push(`Bot: ${notice}`);
+      state.introduced = true;
+      m.responses.push(Math.round((Date.now() - started) / 1000));
+      await ensureChatConnected(state, dialogId, text, 'image_mention');
+      await markEarlyClientTurn(state, started, notice, 'image_cannot_analyze');
+      return;
     }
 
     if (state.terminalAPendingLeave) {
@@ -1040,11 +1098,12 @@ export function createBotWorker(config) {
     }
 
     const operatorAsk = looksLikeRobotTemplate(text) ? freeClientText(text) : text;
-    if (wantsOperator(operatorAsk)) {
+    if (wantsOperator(operatorAsk) || wantsBookingHandoff(operatorAsk)) {
       const lang = resolveReplyLang(state, text);
       const notify = await ensureClientOpening(state, lang, await clientNotice('handoff', lang));
       state.introduced = true;
-      await runTerminal(dialogId, chatId, state, 'A', 'requested_by_user', notify);
+      const reason = wantsOperator(operatorAsk) ? 'requested_by_user' : 'booking_confirmed';
+      await runTerminal(dialogId, chatId, state, 'A', reason, notify);
       return;
     }
 
@@ -1405,16 +1464,20 @@ export function createBotWorker(config) {
       } only.`,
       'Routing is applied in code into Dialog state (activeScenario/category). Follow the active scenario template; do not re-route against state.',
       'When quoting a catalog unit, use availableFrom and priceForPeriod/matchedPeriodLabel from catalog facts or tool result. If period is known — quote that band only; otherwise list every priceVariants band. Never invent prices or pick the cheapest by default.',
-      'Catalog = apartments only. Sharing/room: no search/get_min_price; qualify_lead(sharing) → terminal A. Single/Ensuite (types 10/11) are catalog — search, never sharing.',
+      'Sharing/room/Single/Ensuite: same flow as private_apartment but search_apartments only types [10,11]. Whole apartment/studio/1–3br → private_apartment/main pool [0–3].',
       'Do not re-introduce if Dialog history already has a Bot line. Never re-ask fields already set in Dialog state.',
       'Client text only via make_answer (or short plain final). No chain-of-thought.',
       'Do not call search_apartments before monthly budget is known (except catalog unit in focus). Qualification order: move_in → period → type → budget → search.',
       'qualify_lead(target) only when move-in + budget + stay (≥30 days) are all known. Move-in alone is not enough — use no_information or keep asking. Today/tomorrow + budget + stay: if stay < 30 days → short_term; else if budget below catalog min → out_of_budget; else supertarget.',
-      'If budget+period known and not sharing: search_apartments before “no options” / handoff (unless terminal A/B).',
+      'If budget+period known: search_apartments before “no options” / handoff (unless terminal A/B). Sharing uses types 10/11.',
       'After search: N options each with link; if N=1 do not say several/a few.',
       'Client rejected an offered unit (нет / not suitable): first ask ONE question what does not fit (area, price, type, or something else); after the answer search_apartments with exclude_ids of ALL already shown apartments; never re-offer the same unit twice; keep offering until not_found; then one flex → search again; only then leave_chat.',
       'Handoff gate: not_found → one flex → search_apartments again → only then leave_chat/notify. Empty catalog may leave immediately.',
       'Do not leave_chat while category is empty/no_information and no options were sent — search or continue the active scenario first.',
+      'Never offer to book/view yourself («I can proceed with booking», «shall I book for you»). Booking/viewing confirm («can I book», «book it», «берём», «забронировать») → skill:client_notices#handoff + leave_chat / terminal A immediately.',
+      'Never send chain-of-thought / internal reasoning / tool plans to the client — only make_answer / notices.',
+      'If client intent is genuinely unclear for rental qualify/search/unit (not a typo you can normalize), do not invent — notices#handoff + leave_chat / terminal A.',
+      'Sharing/room with residents other than alone: search without filtering by resident count, show catalog options, then say unique conditions (residents, private bath, etc.) will be confirmed by a specialist and leave_chat / terminal A.',
       'Qualify fast: ask ALL still-missing of move_in / period / type / budget in ONE client message (compound OK). At most TWO question marks; never 1./2./3. three-item questionnaires. Skip fields already in Dialog state. Area is never asked. After search offers: at most one closing question.',
       'Hard limit: make_answer must not echo or judge the client utterance (no «понятно/завтра срочно/отлично» openers); go straight to the next missing question(s) or instructed action.',
       'Bare Yes/Да without unit context → short hello + move-in (and other missing qualify fields if useful) only.',
@@ -1583,7 +1646,12 @@ export function createBotWorker(config) {
       pushLog({ question: text, answer: finalText, handedOff: true, error: aiError.message, dialogId });
     }
 
-    if (!state.statusConnected) {
+    if (
+      !state.statusConnected
+      && !state.extras?.leftChat
+      && !state.handedOff
+      && !runtime.pendingHandoff
+    ) {
       await ensureChatConnected(state, dialogId, text, 'connect_fallback');
       if (state.statusConnected) {
         pushAnalysis(
@@ -1911,6 +1979,16 @@ export function createBotWorker(config) {
       }).catch(() => {});
     }
 
+    if (
+      state.extras?.sharingMultiResidentHandoff
+      && sentAnswers.length
+      && !runtime.pendingHandoff
+      && !state.handedOff
+    ) {
+      runtime.pendingHandoff = { mode: 'A', reason: 'sharing_multi_resident' };
+      state.extras.sharingMultiResidentHandoff = false;
+    }
+
     if (runtime.pendingHandoff || state.handedOff || state.terminalAPendingLeave) {
       const mode = runtime.pendingHandoff?.mode || 'A';
       const reason = runtime.pendingHandoff?.reason || 'leave_chat';
@@ -1923,7 +2001,11 @@ export function createBotWorker(config) {
         state.transcript.push(`Bot: ${bye}`);
         sentAnswers.push(bye);
       }
-      const needNotify = mode === 'A' && !runtime.pendingAnswers.length && !sentAnswers.length;
+      const needNotify = mode === 'A' && (
+        reason === 'sharing_multi_resident'
+        || reason === 'qualify_stall'
+        || (!runtime.pendingAnswers.length && !sentAnswers.length)
+      );
       const notify = needNotify
         ? await clientNotice('handoff', state.language || 'en')
         : '';

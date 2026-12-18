@@ -5,16 +5,25 @@ import {
   classifyBudgetTarget,
   convertPriceVariants,
   extractDaysToCheckin,
+  extractPeriodFromDateRange,
   extractSearchArgs,
   getPriceToCheck,
   moveInDateFromDays,
   normalizeMoveInDate,
   parseIsoDate,
+  periodCandidates,
   periodCoveredByLadder,
   resolveMoveInDateInput,
   searchApartments,
   unitFitsMoveIn,
 } from '../lib/searchApartment.js';
+import {
+  countMissingCoreQualify,
+  looksLikeImageMention,
+  looksLikeNonCatalogLinkDump,
+} from '../lib/answerGuard.js';
+import { createDialogState } from '../lib/state.js';
+import olBotConfig from '../config/ol-bot.js';
 import { getMinPrice } from '../lib/tools.js';
 import { expectedDaysUntil, warmTestHandbooks } from './helpers.js';
 
@@ -224,6 +233,68 @@ test('noisy speech aliases for move-in type period', () => {
   assert.deepEqual(extractSearchArgs('студияю').types, [0]);
   assert.deepEqual(extractSearchArgs('сингл').types, [10]);
   assert.equal(extractSearchArgs('на 3 мес').period, 3);
+});
+
+test('priceFlex is +10% and fractional period uses nearest months', () => {
+  assert.equal(olBotConfig.search.priceFlex, 1.1);
+  assert.deepEqual(periodCandidates(3.5), [3, 4]);
+  assert.deepEqual(periodCandidates(3), [3]);
+  const ladder = convertPriceVariants({
+    priceVariants: [
+      { period: '1-2 months', price: '10000' },
+      { period: '3-5 months', price: '9000' },
+    ],
+    priceUnit: 'month',
+  });
+  assert.equal(periodCoveredByLadder(ladder, 3.5), true);
+  assert.equal(getPriceToCheck(ladder, 3.5), 9000);
+});
+
+test('qualify stall helpers detect image and foreign link dumps', () => {
+  assert.equal(looksLikeImageMention('I sent a photo of the room'), true);
+  assert.equal(looksLikeImageMention('budget 20k'), false);
+  assert.equal(
+    looksLikeNonCatalogLinkDump('https://www.instagram.com/p/abc123/'),
+    true,
+  );
+  assert.equal(
+    looksLikeNonCatalogLinkDump('https://colife.hk/tproduct/791862827053-single-room-x'),
+    false,
+  );
+  const state = createDialogState();
+  assert.equal(countMissingCoreQualify(state), 3);
+  state.budget = 20000;
+  state.period = 4;
+  state.routingMoveInDate = '15-02-2027';
+  assert.equal(countMissingCoreQualify(state), 0);
+});
+
+test('adults+child household sets guests and family', () => {
+  const a = extractSearchArgs('2 adults+ 1 child');
+  assert.equal(a.guests, 3);
+  assert.equal(a.family, true);
+  assert.equal(a.hasChild, true);
+  const b = extractSearchArgs('2 adults and a child');
+  assert.equal(b.guests, 3);
+  assert.equal(b.family, true);
+  assert.equal(extractSearchArgs('couple for two').guests, 2);
+});
+
+test('date range mid Feb–mid June sets period and move-in', () => {
+  assert.equal(extractPeriodFromDateRange('Hi Kate. Would be around mid feb- mid June'), 4);
+  assert.equal(extractPeriodFromDateRange('mid February to mid June'), 4);
+  assert.equal(extractPeriodFromDateRange('from Feb to June'), 4);
+  assert.equal(extractPeriodFromDateRange('15 Feb - 15 June'), 4);
+  assert.equal(extractPeriodFromDateRange('с середины февраля до середины июня'), 4);
+  const args = extractSearchArgs('Hi Kate. Would be around mid feb- mid June');
+  assert.equal(args.period, 4);
+  assert.ok(args.days_to_checkin != null);
+  assert.equal(extractSearchArgs('for 3 months mid feb- mid June').period, 3);
+  assert.equal(extractSearchArgs('in about 1.5 months').period, undefined);
+  assert.equal(extractPeriodFromDateRange('2-3 month 18000'), undefined);
+  const febJune = extractSearchArgs('from Feb to June');
+  assert.equal(febJune.period, 4);
+  assert.ok(febJune.days_to_checkin != null);
 });
 
 test('parses budgets with k suffix and after dates', () => {
